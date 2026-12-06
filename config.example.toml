@@ -193,6 +193,16 @@ support_email = "support@example.com"
 # jwt_bearer_assertion_max_age_secs = 300
 # allowed_resource_audiences = ["https://stackpit.gofranz.com/mcp"]
 
+# Optional, identity-ory only. Each OIDC claim on the left is read exclusively
+# from the subject's named Kratos trait when `profile` is granted. Unmapped
+# claims keep their defaults. This map takes precedence over the legacy selector.
+# [oauth.profile_claims]
+# preferred_username = "traits.username"
+# given_name         = "traits.name.first"
+# family_name        = "traits.name.last"
+# picture            = "traits.avatar_url"
+# x_department       = "traits.organization.department"
+
 # CIMD authorization shim (`GET /oauth2/authorize` with a URL-shaped
 # client_id). The shim fetches the client metadata document from the client_id
 # URL through an SSRF guard: https only, public IPs only (checked again at DNS

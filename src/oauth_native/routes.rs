@@ -453,6 +453,7 @@ async fn discovery(State(state): State<AppState>) -> Response {
         &state.oauth.issuer,
         &providers,
         state.identity.registration_enabled(),
+        &state.oauth.extra_profile_claims,
     );
     (
         StatusCode::OK,

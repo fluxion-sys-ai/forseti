@@ -1450,18 +1450,33 @@ enabled = true
 
 ### OIDC exposure
 
-By default, `preferred_username` comes from the Forseti handle. For deployments using Kratos as the username authority, set:
+Use `[oauth.profile_claims]` in Forseti's `config.toml` to map OIDC **claim names** (left) to **Kratos trait paths** (right). Nothing is mapped by default. For example, if your Kratos schema stores these fields:
 
 ```toml
-[oauth]
-preferred_username_source = "kratos_username"
+[oauth.profile_claims]
+preferred_username = "traits.username"
+given_name         = "traits.name.first"
+family_name        = "traits.name.last"
+picture            = "traits.avatar_url"
+x_department       = "traits.organization.department"
 ```
 
-This reads only the top-level string `traits.username` on the subject's Kratos identity. A missing, non-string or blank value produces no claim; there is no fallback to the portal handle or email. It requires the `identity-ory` backend and granted `profile` scope. It works with `[profiles].enabled` off. Forseti skips handle onboarding in this mode; editing a portal handle does not change the claim. The default value is `"forseti"`; the environment override is `FORSETI_OAUTH__PREFERRED_USERNAME_SOURCE`.
+Only add fields suitable for **every client granted `profile`**. This is a display-data channel, not a source of roles or verified facts. Only explicitly mapped paths are read from the consent subject's `traits`. Each dot separates an object key (ASCII letters, digits, `_`, `-`); there are no wildcards, array indices, transforms, or whole-object passthrough. Metadata, credentials and other identities are not sources. A map changes ID token/UserInfo, not access-token claims.
 
-Before switching an existing issuer, compare proposed usernames with existing RP accounts **using each RP's normalization rules**. Verify each binding by `(iss, sub)` and disable username-based auto-linking or resolve collisions before rollout. Check that the Kratos schema and account lifecycle enforce the naming and reuse policy your clients expect. Forseti's local reservations, rename cooldown and tombstones do **not** protect an externally managed username. Clients must link accounts by `(iss, sub)`, not by a mutable username. Remove the option and restart to roll back; verify with a new authorization rather than an already issued token. No profiles or identities are migrated.
+| Target | Accepted value |
+|---|---|
+| `preferred_username`, `name`, `given_name`, `middle_name`, `family_name`, `nickname`, `gender`, `birthdate`, `zoneinfo`, `locale` | Nonblank string. Store the intended OIDC representation in the trait. |
+| `picture`, `profile`, `website` | Public HTTPS URL passing Forseti's external URL check. |
+| `updated_at` | Integer Unix timestamp, in seconds. |
+| `x_` plus a nonempty suffix of lowercase ASCII letters, digits or underscores | Custom nonblank string, e.g. `x_department`. Adding one needs no Forseti code change. |
 
-The following claims fall under `profile`:
+A mapping is authoritative: a missing, blank, wrong-type or unsafe value omits that claim rather than falling back. Unmapped fields keep their existing sources. The map works with `[profiles].enabled` off, but nonempty maps require `identity-ory`. Malformed paths and unsupported target names fail startup. Protected names such as `sub`, `email_verified`, `groups`, and `roles` cannot be targets. Forseti's built-in OAuth server advertises mapped claims in discovery; when using Hydra, Hydra owns discovery metadata.
+
+By default the username comes from the Forseti handle. The existing `[oauth].preferred_username_source = "kratos_username"` (or `FORSETI_OAUTH__PREFERRED_USERNAME_SOURCE`) remains shorthand for `preferred_username = "traits.username"`. An explicit map entry wins. Either form skips local-handle onboarding; mapping only other claims does not.
+
+Before switching an existing issuer, compare proposed usernames with existing RP accounts **using each RP's normalization rules**. Verify each binding by `(iss, sub)` and disable username-based auto-linking or resolve collisions before rollout. Check that the Kratos schema and account lifecycle enforce the naming and reuse policy your clients expect. Forseti's local reservations, rename cooldown and tombstones do **not** protect an externally managed username. Clients must link accounts by `(iss, sub)`, not by a mutable username. Remove the mappings (and any legacy selector) and restart to roll back; verify with a new authorization rather than an already issued token. No profiles or identities are migrated.
+
+Without mappings, these portal fields fall under `profile`:
 
 - `preferred_username` — the configured username source, omitted when unset
 - `updated_at` — seconds since the epoch, last change to any portal-owned profile field

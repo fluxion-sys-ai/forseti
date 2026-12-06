@@ -74,6 +74,7 @@ pub struct NativeOAuth {
     /// `[self].url` without a trailing slash.
     issuer: String,
     lifetimes: lifetimes::Lifetimes,
+    extra_profile_claims: Vec<String>,
     seal: Arc<SealKey>,
     keys: Arc<ArcSwapOption<keys::KeySet>>,
     /// When the last reload finished; held for the whole reload.
@@ -111,6 +112,7 @@ impl NativeOAuth {
             cookie_secret: cookie_secret.clone(),
             issuer: cfg.self_.url.trim_end_matches('/').to_string(),
             lifetimes: lifetimes::Lifetimes::from_config(&cfg.oauth),
+            extra_profile_claims: cfg.oauth.profile_claims.keys().cloned().collect(),
             seal: Arc::new(SealKey::from_secrets(cookie_secret, SEAL_LABEL)),
             keys: Arc::new(ArcSwapOption::empty()),
             last_reload: Arc::new(Mutex::new(None)),

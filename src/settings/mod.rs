@@ -655,8 +655,7 @@ fn render_settings(
                 flow_messages: msgs,
                 groups,
                 profiles_enabled: state.cfg.profiles.enabled,
-                shares_portal_username: state.cfg.oauth.preferred_username_source
-                    == crate::config::PreferredUsernameSource::Forseti,
+                shares_portal_username: state.cfg.oauth.shares_portal_username(),
                 username: p.username.unwrap_or_default(),
                 bio: p.bio.unwrap_or_default(),
                 location: p.location.unwrap_or_default(),

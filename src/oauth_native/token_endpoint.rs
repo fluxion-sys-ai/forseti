@@ -535,10 +535,9 @@ pub(super) async fn mint(
     let client_id = issued.grant.client_id.as_str();
     let promoted = promoted_claims(&oauth.db).await;
     let access_snapshot: Map<String, Value> = from_json(&issued.grant.access_token_claims)?;
-    let id_snapshot = match from_json::<Value>(&issued.grant.id_token_claims)? {
-        Value::Object(m) => m,
-        _ => Map::new(),
-    };
+    let id_snapshot = issued
+        .grant
+        .id_claims_for(issued.scope.iter().map(String::as_str))?;
     let now = now.timestamp();
     let access_claims = jwt::access_token_claims(&AccessTokenFor {
         issuer: &oauth.issuer,

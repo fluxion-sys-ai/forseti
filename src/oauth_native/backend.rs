@@ -236,7 +236,7 @@ impl OAuthBackend for NativeOAuth {
     /// Without `idp_hints_supported`: the providers come from the identity backend, which the
     /// discovery route adds.
     async fn fetch_discovery(&self) -> Result<(OidcDiscovery, Value)> {
-        let raw = discovery::document(&self.issuer, &[], true);
+        let raw = discovery::document(&self.issuer, &[], true, &self.extra_profile_claims);
         Ok((serde_json::from_value(raw.clone())?, raw))
     }
 

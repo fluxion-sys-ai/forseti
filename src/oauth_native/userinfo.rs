@@ -9,9 +9,8 @@ use axum::response::{IntoResponse, Response};
 use serde_json::{Value, json};
 
 use super::jwt::Typ;
+use super::revocation;
 use super::token_endpoint::{json_error, read_form, server_error};
-use super::{from_json, revocation};
-use crate::oauth::consent::claims_for_scope;
 use crate::state::AppState;
 
 pub(super) const USERINFO_PATH: &str = "/userinfo";
@@ -123,9 +122,8 @@ async fn answer(state: &AppState, token: &str) -> Response {
             return server_error();
         }
     };
-    let mut info = match from_json::<Value>(&grant.id_token_claims) {
-        Ok(Value::Object(m)) => claims_for_scope(m, scope.split(' ')),
-        Ok(_) => serde_json::Map::new(),
+    let mut info = match grant.id_claims_for(scope.split(' ')) {
+        Ok(m) => m,
         Err(e) => {
             tracing::error!(error = ?e, "oauth grant claims unreadable");
             return server_error();

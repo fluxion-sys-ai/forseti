@@ -542,6 +542,9 @@ pub enum PreferredUsernameSource {
 pub struct OAuthConfig {
     #[serde(default)]
     pub preferred_username_source: PreferredUsernameSource,
+    /// OIDC profile claim → dot-separated Kratos trait path. Empty preserves built-in sources.
+    #[serde(default)]
+    pub profile_claims: std::collections::BTreeMap<String, String>,
     /// Map of scope name → human-readable description for the consent screen.
     /// Unknown scopes fall back to the raw scope name.
     #[serde(default)]
@@ -616,6 +619,66 @@ pub struct OAuthConfig {
     /// CIMD (URL-shaped client_id) shim settings; see [`CimdConfig`].
     #[serde(default)]
     pub cimd: CimdConfig,
+}
+
+pub(crate) fn is_profile_claim(claim: &str) -> bool {
+    // Opt in to profile targets; a denylist would silently expose new protocol/authority claims.
+    let standard = matches!(
+        claim,
+        "name"
+            | "given_name"
+            | "family_name"
+            | "middle_name"
+            | "nickname"
+            | "preferred_username"
+            | "profile"
+            | "picture"
+            | "website"
+            | "gender"
+            | "birthdate"
+            | "zoneinfo"
+            | "locale"
+            | "updated_at"
+    );
+    let custom = claim.strip_prefix("x_").is_some_and(|s| {
+        !s.is_empty()
+            && s.bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_')
+    });
+    standard || custom
+}
+
+impl OAuthConfig {
+    pub fn shares_portal_username(&self) -> bool {
+        !self.profile_claims.contains_key("preferred_username")
+            && self.preferred_username_source == PreferredUsernameSource::Forseti
+    }
+
+    fn validate_profile_claims(&self) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.profile_claims.is_empty() || cfg!(feature = "identity-ory"),
+            "[oauth.profile_claims] requires identity-ory (Kratos)"
+        );
+        for (claim, path) in &self.profile_claims {
+            anyhow::ensure!(
+                is_profile_claim(claim),
+                "[oauth.profile_claims] unsupported profile claim {claim:?}; use x_ for custom display fields"
+            );
+            let valid_path = path.strip_prefix("traits.").is_some_and(|p| {
+                p.split('.').all(|part| {
+                    !part.is_empty()
+                        && part
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+                })
+            });
+            anyhow::ensure!(
+                valid_path,
+                "[oauth.profile_claims].{claim}: expected traits.<field> or a nested trait path, got {path:?}"
+            );
+        }
+        Ok(())
+    }
 }
 
 /// `[oauth.cimd]` — settings for the CIMD authorization shim.
@@ -1734,6 +1797,7 @@ impl AppConfig {
         cfg.clamp_rate_limits();
         cfg.brand.validate_logo_url()?;
         cfg.validate_email()?;
+        cfg.oauth.validate_profile_claims()?;
         cfg.legal.validate()?;
         Ok(cfg)
     }
@@ -2444,6 +2508,48 @@ mod tests {
         );
         #[cfg(feature = "identity-native")]
         assert!(configured.is_err());
+    }
+
+    #[test]
+    fn profile_claim_map_rejects_invalid_targets_and_paths() {
+        for (target, path) in [
+            ("sub", "traits.id"),
+            ("roles", "traits.roles"),
+            ("email_verified", "traits.flag"),
+            ("email", "traits.alias"),
+            ("org", "traits.org"),
+            ("links", "traits.links"),
+            ("nickname", "metadata_admin.name"),
+            ("given_name", "traits..first"),
+            ("picture", "traits.*"),
+            ("x_", "traits.label"),
+        ] {
+            let cfg: OAuthConfig = Figment::new()
+                .merge(Toml::string(&format!(
+                    "[profile_claims]\n{target} = {path:?}"
+                )))
+                .extract()
+                .unwrap();
+            assert!(cfg.validate_profile_claims().is_err(), "{target} <- {path}");
+        }
+    }
+
+    #[test]
+    fn profile_claim_map_checks_backend_and_keeps_unrelated_onboarding() {
+        let mut cfg: OAuthConfig = Figment::new()
+            .merge(Toml::string(
+                "[profile_claims]\nx_department = 'traits.work.department'",
+            ))
+            .extract()
+            .unwrap();
+        assert_eq!(
+            cfg.validate_profile_claims().is_ok(),
+            cfg!(feature = "identity-ory")
+        );
+        assert!(cfg.shares_portal_username());
+        cfg.profile_claims
+            .insert("preferred_username".into(), "traits.user".into());
+        assert!(!cfg.shares_portal_username());
     }
 
     #[test]

@@ -1,37 +1,25 @@
 ---
-title: OIDC preferred username source - Plan
+title: Configurable OIDC profile claim sources
 type: feat
 date: 2026-12-06
 ---
 
-# OIDC preferred username source - Plan
+# Configurable OIDC profile claim sources
 
-## Goal Capsule
+## Goal
 
-Let an existing Kratos deployment keep its canonical username when adopting Forseti for OAuth login and consent. A client requiring `preferred_username` should not reject an already-linked identity just because its Forseti profile is empty. Deliver the configuration, behavior, tests and operator guidance together, independently of the recovery-code fix.
+Keep the Kratos identity authoritative when switching consent UIs, without rewriting Forseti for each new display field. The initial `preferred_username_source` option remains compatible; a deployment-wide `claim → trait path` map supersedes it for new configurations. No migration, account linking or changes to `(iss, sub)`.
 
-## Product Contract
+## Contract and implementation
 
-- Default: emit the Forseti handle exactly as today. In opt-in mode, emit **only** the current authenticated identity's top-level `traits.username`, even when a different Forseti handle exists. No lookup by email, no automatic account linking and no copy into the Forseti database.
-- Require the **granted** `profile` scope. A missing, blank or non-string trait omits the claim. Do not prompt for a Forseti handle that cannot affect the claim; all other login/consent and assurance checks still apply.
-- This change is limited to `preferred_username`. `email` and `email_verified` keep their identity/address rules; name fields and locale retain their current rules; profile attributes, orgs, groups, resource access-token claims and protocol-managed fields such as `iss` and `sub` are unchanged. No general trait passthrough, client override or database migration.
+1. Read `[oauth.profile_claims]` from `config.toml`. Keys are standard OIDC profile claims or explicitly namespaced custom profile attributes (`x_…`); values select one object path under the subject's `traits`. No wildcard, expression, metadata access, automatic forwarding or client-controlled mapping. Reject invalid configurations on startup, including nonempty maps on native identity builds.
+2. Apply each mapping only with **granted** `profile` scope. Mapped values replace the built-in source, including when missing (omit, never fall back). Unmapped claims keep their defaults. Text claims require nonblank strings, URLs require safe public HTTPS URLs, and `updated_at` requires integer epoch seconds. Custom names carry text only. Email/phone verification, subject, token metadata, groups/roles, organizations, access tokens and extended-profile claims cannot be overwritten by the map.
+3. Route the username onboarding gate and settings hint through the effective source. Mapping another field must not disable local username onboarding. If both username options exist, the explicit map wins. Account bindings remain based on `(iss, sub)`, never on mutable profile data.
+4. Advertise added claim names in built-in OAuth discovery; Hydra manages its own discovery document. Document examples, scope/data exposure, startup errors, and rollback. Changing a custom profile trait or adding another `x_` field requires only schema/data (if needed), TOML and restart.
 
-## Planning Contract
+## Verification and rollout
 
-Use a typed deployment-wide `[oauth].preferred_username_source` with `forseti` (default) and `kratos_username` (requires `identity-ory`). Reject unknown or unsupported modes on config load. Scope and subject continue to come from the existing authorization flow, not the mapping. The mapping changes a display/provisioning claim, never the stable client account key `(iss, sub)`.
-
-## Implementation Units
-
-1. Define the source selector in `src/config.rs`, cover defaulting and invalid values, and document TOML/environment use.
-2. In `src/oauth/consent.rs`, choose the username independently of whether Forseti has a profile row. Keep the existing consent builder shared by interactive and remembered grants. In `src/oauth/login.rs`, run local-handle onboarding only when local handles supply the claim. Keep local profile data intact.
-3. Document the source of truth, migration prerequisites and rollback. Operators must audit collisions, renames/reuse and unsafe relying-party account-linking policies before switching. The opt-in source does not inherit the local handle registry's tombstones or uniqueness rules.
-
-## Verification Contract
-
-- With an absent or conflicting local handle, a valid Kratos username is emitted only in trait mode and only with `profile`. Without it, and for invalid traits, assert absence, not an empty claim or a fallback.
-- Verify unchanged default and native behavior, native rejection of the Kratos-only setting, no spurious local-handle onboarding, and unchanged email/sub handling. Use the repository Rust feature builds and tests; supplement with an isolated OIDC client when available.
-- For deployment acceptance, start a fresh authorization for an existing linked subject. Verify ID token/UserInfo username and stable subject, no local profile setup, and no username with `openid` alone. Existing tokens do not change retroactively.
-
-## Definition of Done
-
-Operator can enable and roll back with configuration and a restart; default installations need no changes. No production credentials, test identities, data migrations or production deployment are part of implementation.
+- Check nested and custom fields, absent/invalid values and collisions with defaults. Verify granted vs declined `profile`, URL safety, type rules, unchanged unmapped claims, access-token isolation and negative cases for config validation.
+- Verify a refresh narrowed to `openid` suppresses profile claims in both the built-in ID token and UserInfo, even for mappings later removed from config.
+- Test native identity rejection, native OAuth discovery and legacy username behavior. Exchange a fresh authorization code against an isolated Hydra/Kratos pair and compare ID token and UserInfo with and without `profile`.
+- Before enabling: compare usernames under each relying party's normalization rules, verify ownership by `(iss, sub)`, and resolve collisions or disable username-based auto-linking. Review all mapped data for disclosure to **every** client granted `profile`. Remove the map/legacy setting and restart to restore defaults for new grants; issued tokens are unchanged. No production deployment is part of this change.

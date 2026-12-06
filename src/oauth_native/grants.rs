@@ -35,6 +35,19 @@ pub(super) struct GrantRow {
     pub(super) tokens_revoked_at: Option<String>,
 }
 
+impl GrantRow {
+    /// A saved consent may outlive its mapping or have broader scope than a refreshed token.
+    pub(super) fn id_claims_for<'a>(
+        &self,
+        scopes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        Ok(match from_json(&self.id_token_claims)? {
+            serde_json::Value::Object(m) => crate::oauth::consent::claims_for_scope(m, scopes),
+            _ => Default::default(),
+        })
+    }
+}
+
 #[derive(Insertable, Debug)]
 #[diesel(table_name = oauth_authorization_codes)]
 pub(super) struct NewCode {

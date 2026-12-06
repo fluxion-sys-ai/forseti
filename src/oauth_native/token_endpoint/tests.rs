@@ -436,6 +436,77 @@ async fn busy_hashing_is_503() {
 }
 
 #[tokio::test]
+async fn narrowed_refresh_filters_profile_claims_from_id_token_and_userinfo() {
+    let (app, state) = app().await;
+    let oauth = &state.oauth;
+    let s = start_raw(
+        oauth,
+        &raw_query("basic", "").replace("openid+email", "openid+profile+offline_access"),
+        None,
+    )
+    .await;
+    let consent = to_consent(oauth, &s, "alice", true).await;
+    let redirect = oauth
+        .accept_consent_request(
+            &consent,
+            strings(&["openid", "profile", "offline_access"]),
+            vec![],
+            crate::backend::oauth::GrantPath::Interactive { remember: false },
+            json!({"x_department":"Editors"}),
+            Map::new(),
+        )
+        .await
+        .unwrap();
+    let crate::oauth_native::challenge::Resumed::Code { code, .. } =
+        resume(oauth, &s, &redirect).await.unwrap()
+    else {
+        panic!("expected code")
+    };
+    let basic = Some(("basic", "basic-secret"));
+    let first = post_token(&app, &code_form(&code, &[]), basic).await;
+    let narrow = post_token(
+        &app,
+        &form(&[
+            ("grant_type", "refresh_token"),
+            (
+                "refresh_token",
+                first.body["refresh_token"].as_str().unwrap(),
+            ),
+            ("scope", "openid"),
+        ]),
+        basic,
+    )
+    .await;
+    for (tokens, expected) in [(first, Some("Editors")), (narrow, None)] {
+        assert_eq!(tokens.status, StatusCode::OK, "{}", tokens.body);
+        let id = jwt::verify(
+            &oauth.keys().unwrap(),
+            ISSUER,
+            tokens.body["id_token"].as_str().unwrap(),
+            Typ::IdToken,
+            Some("basic"),
+        )
+        .unwrap();
+        let info = send(
+            &app,
+            Request::get("/userinfo")
+                .header(
+                    header::AUTHORIZATION,
+                    format!("Bearer {}", tokens.body["access_token"].as_str().unwrap()),
+                )
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await;
+        assert_eq!(info.status, StatusCode::OK);
+        for claims in [&id, &info.body] {
+            assert_eq!(claims["sub"], "alice");
+            assert_eq!(claims.get("x_department").and_then(Value::as_str), expected);
+        }
+    }
+}
+
+#[tokio::test]
 async fn refresh_returns_new_tokens_and_an_id_token_without_nonce() {
     let (app, state) = app().await;
     let keys = &state.oauth.keys().unwrap();
