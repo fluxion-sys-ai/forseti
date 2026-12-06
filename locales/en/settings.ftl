@@ -184,7 +184,7 @@ settings-providers-confirm-unlink = Unlink { $provider }? You will no longer be 
 settings-profile-public-desc-part1 = Visible to org-mates on your
 settings-profile-public-desc-part2 = page and to apps you grant the
 settings-profile-public-desc-part3 = or
-settings-profile-public-desc-part4 = OAuth scopes. Leave any field blank to hide it.
+settings-profile-public-desc-part4 = OAuth scopes. Clearing a field hides it from your portal profile. Apps can still receive the value from Kratos if your administrator has configured that mapping.
 
 # settings_profile.html - links hint (code: Label|https://url)
 settings-profile-links-hint-part1 = One per line, in the format

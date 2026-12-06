@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = Отвязать { $provider }? Вы бол�
 settings-profile-public-desc-part1 = Видно коллегам по организации на вашей
 settings-profile-public-desc-part2 = странице и приложениям, которым вы предоставляете области доступа OAuth
 settings-profile-public-desc-part3 = или
-settings-profile-public-desc-part4 = . Оставьте любое поле пустым, чтобы скрыть его.
+settings-profile-public-desc-part4 = . Если очистить поле, оно исчезнет из профиля на портале. Приложения по-прежнему могут получать значение из Kratos, если администратор настроил такое сопоставление.
 
 # settings_profile.html - подсказка по ссылкам (code: Label|https://url)
 settings-profile-links-hint-part1 = По одной на строку, в формате

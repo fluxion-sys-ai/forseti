@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = Dissocier { $provider } ? Vous ne pourrez pl
 settings-profile-public-desc-part1 = Visible par les membres de votre organisation sur votre page
 settings-profile-public-desc-part2 = et par les applications auxquelles vous accordez les scopes OAuth
 settings-profile-public-desc-part3 = ou
-settings-profile-public-desc-part4 = . Laissez un champ vide pour le masquer.
+settings-profile-public-desc-part4 = . Vider un champ le masque sur votre profil du portail. Les applications peuvent toujours recevoir la valeur de Kratos si votre administrateur a configuré cette correspondance.
 
 # settings_profile.html - indice des liens (code: Label|https://url)
 settings-profile-links-hint-part1 = Un par ligne, au format

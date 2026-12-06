@@ -557,7 +557,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Replace PROVIDER_NAME with the authentication-source name you set in Gitea (Site Admin → Authentication Sources). Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Gitea requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`, which users set under Settings → Profile.",
+                "Replace PROVIDER_NAME with the authentication-source name you set in Gitea (Site Admin → Authentication Sources). Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Gitea requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Forseti maps it from Kratos, check the configured identity trait instead.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -580,7 +580,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Replace PROVIDER_NAME with the authentication-source name you set in Forgejo. Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Forgejo requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`, which users set under Settings → Profile; without one Forgejo sends them to the account-linking page instead of registering them.",
+                "Replace PROVIDER_NAME with the authentication-source name you set in Forgejo. Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Forgejo requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Forseti maps it from Kratos, check the configured identity trait instead. Without a username, Forgejo sends them to the account-linking page instead of registering them.",
             ),
             logout_note: None,
             post_create_note: None,

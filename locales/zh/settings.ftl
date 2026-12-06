@@ -184,7 +184,7 @@ settings-providers-confirm-unlink = 解除关联 { $provider }？之后你将无
 settings-profile-public-desc-part1 = 在你的
 settings-profile-public-desc-part2 = 页面上对同组织成员可见，也对你授予了
 settings-profile-public-desc-part3 = 或
-settings-profile-public-desc-part4 = OAuth 权限范围的应用可见。留空任一字段即可隐藏它。
+settings-profile-public-desc-part4 = OAuth 权限范围的应用可见。清空字段只会在门户资料页隐藏它。如果管理员配置了映射，应用仍可从 Kratos 获取相应的值。
 
 # settings_profile.html - links hint (code: Label|https://url)
 settings-profile-links-hint-part1 = 每行一条，格式为

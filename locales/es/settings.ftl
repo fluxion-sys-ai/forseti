@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = ¿Desvincular { $provider }? Ya no podrá in
 settings-profile-public-desc-part1 = Visible para los miembros de su organización en su página
 settings-profile-public-desc-part2 = y para las aplicaciones a las que concede el ámbito
 settings-profile-public-desc-part3 = o
-settings-profile-public-desc-part4 = de OAuth. Deje cualquier campo en blanco para ocultarlo.
+settings-profile-public-desc-part4 = de OAuth. Si deja un campo en blanco, se oculta en su perfil del portal. Las aplicaciones aún pueden recibir el valor de Kratos si el administrador ha configurado esa asignación.
 
 # settings_profile.html - sugerencia de enlaces (code: Label|https://url)
 settings-profile-links-hint-part1 = Uno por línea, en el formato

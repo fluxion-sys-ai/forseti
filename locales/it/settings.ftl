@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = Scollegare { $provider }? Non potrai più ac
 settings-profile-public-desc-part1 = Visibile ai membri della tua organizzazione sulla pagina
 settings-profile-public-desc-part2 = e alle app a cui concedi lo scope OAuth
 settings-profile-public-desc-part3 = o
-settings-profile-public-desc-part4 = . Lascia vuoto un campo qualsiasi per nasconderlo.
+settings-profile-public-desc-part4 = . Svuotare un campo lo nasconde nel profilo del portale. Le app possono comunque ricevere il valore da Kratos se l’amministratore ha configurato la relativa mappatura.
 
 # settings_profile.html - suggerimento sui link (code: Label|https://url)
 settings-profile-links-hint-part1 = Uno per riga, nel formato

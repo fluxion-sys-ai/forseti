@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = ยกเลิกการเชื่อ�
 settings-profile-public-desc-part1 = มองเห็นได้โดยเพื่อนร่วมองค์กรบนหน้า
 settings-profile-public-desc-part2 = ของคุณ และแอปที่คุณให้ขอบเขต OAuth
 settings-profile-public-desc-part3 = หรือ
-settings-profile-public-desc-part4 = เว้นฟิลด์ใดว่างไว้เพื่อซ่อนฟิลด์นั้น
+settings-profile-public-desc-part4 = การล้างฟิลด์จะซ่อนฟิลด์นั้นจากโปรไฟล์ในพอร์ทัล แต่แอปยังอาจได้รับค่าจาก Kratos หากผู้ดูแลระบบตั้งค่าการแมปไว้
 settings-profile-links-hint-part1 = หนึ่งรายการต่อบรรทัด ในรูปแบบ
 settings-profile-links-hint-part2 = .
 

@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = هل تريد إلغاء ربط { $provider 
 settings-profile-public-desc-part1 = مرئي لزملائك في المؤسسة على صفحة
 settings-profile-public-desc-part2 = الخاصة بك وللتطبيقات التي تمنحها نطاقَي
 settings-profile-public-desc-part3 = أو
-settings-profile-public-desc-part4 = في OAuth. اترك أي حقل فارغًا لإخفائه.
+settings-profile-public-desc-part4 = في OAuth. يؤدي إفراغ الحقل إلى إخفائه من ملفك الشخصي في البوابة. وقد تظل التطبيقات تتلقى القيمة من Kratos إذا أعدّ المسؤول هذا الربط.
 
 # settings_profile.html - تلميح الروابط (شيفرة: Label|https://url)
 settings-profile-links-hint-part1 = واحد في كل سطر، بالصيغة

@@ -183,7 +183,7 @@ settings-providers-confirm-unlink = { $provider } trennen? Sie können sich dann
 settings-profile-public-desc-part1 = Für Organisationsmitglieder auf Ihrer
 settings-profile-public-desc-part2 = Seite und für Apps sichtbar, denen Sie den
 settings-profile-public-desc-part3 = oder
-settings-profile-public-desc-part4 = OAuth-Scope gewähren. Felder leer lassen, um sie auszublenden.
+settings-profile-public-desc-part4 = OAuth-Scope gewähren. Wenn Sie ein Feld leeren, wird es in Ihrem Portalprofil ausgeblendet. Apps können den Wert weiterhin aus Kratos erhalten, wenn die Administration eine entsprechende Zuordnung eingerichtet hat.
 
 # settings_profile.html - Links-Hinweis (code: Label|https://url)
 settings-profile-links-hint-part1 = Eine pro Zeile, im Format
