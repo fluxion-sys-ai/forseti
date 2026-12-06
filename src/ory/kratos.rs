@@ -884,7 +884,7 @@ pub async fn admin_remove_password(clients: &KratosClients, id: &str) -> Result<
 
 /// List the ids of every identity schema registered with Kratos. The admin
 /// configuration page surfaces these so operators can see which schemas
-/// drive registration / profile shape. Unpaged; Kratos returns the full set in one page.
+/// drive registration / profile shape.
 pub async fn list_identity_schemas(clients: &KratosClients) -> Result<Vec<String>> {
     Ok(schema_documents(&clients.kratos_admin)
         .await?
@@ -893,12 +893,75 @@ pub async fn list_identity_schemas(clients: &KratosClients) -> Result<Vec<String
         .collect())
 }
 
+/// Extract the pagination cursor, never the destination, from an Ory Link header.
+/// Kratos can return relative links and includes both legacy and token cursors.
+fn next_page_query(headers: &reqwest::header::HeaderMap) -> Result<Option<(&'static str, String)>> {
+    for value in headers.get_all("link") {
+        for part in value.to_str()?.split(',') {
+            let Some((target, params)) = part.trim().split_once(';') else {
+                continue;
+            };
+            if !params.split(';').any(|p| {
+                p.trim().split_once('=').is_some_and(|(name, v)| {
+                    name.trim().eq_ignore_ascii_case("rel")
+                        && v.trim()
+                            .trim_matches('"')
+                            .split_ascii_whitespace()
+                            .any(|r| r.eq_ignore_ascii_case("next"))
+                })
+            }) {
+                continue;
+            }
+            let query = target
+                .trim()
+                .strip_prefix('<')
+                .and_then(|s| s.strip_suffix('>'))
+                .and_then(|s| s.split('#').next())
+                .and_then(|s| s.split_once('?'))
+                .map(|(_, q)| q)
+                .ok_or_else(|| anyhow::anyhow!("invalid Ory next-page link"))?;
+            for key in ["page_token", "page"] {
+                if let Some((_, v)) = url::form_urlencoded::parse(query.as_bytes())
+                    .find(|(k, v)| k == key && !v.is_empty())
+                {
+                    return Ok(Some((key, v.into_owned())));
+                }
+            }
+            anyhow::bail!("Ory next-page link has no cursor");
+        }
+    }
+    Ok(None)
+}
+
 pub(super) async fn schema_documents(
     endpoint: &Endpoint,
 ) -> Result<Vec<wire::IdentitySchemaContainer>> {
-    send_json(endpoint.request(Method::GET, "/schemas"))
-        .await
-        .map_err(|e| anyhow::anyhow!("kratos list_identity_schemas failed: {e}"))
+    let mut schemas = Vec::new();
+    let mut cursor = None;
+    let mut seen = std::collections::HashSet::new();
+    for _ in 0..1000 {
+        let mut request = endpoint.request(Method::GET, "/schemas");
+        if let Some(ref pair) = cursor {
+            request = request.query(std::slice::from_ref(pair));
+        }
+        let response = send(request)
+            .await
+            .map_err(|e| anyhow::anyhow!("kratos list_identity_schemas failed: {e}"))?;
+        cursor = next_page_query(response.headers())?;
+        schemas.extend(
+            json_body::<Vec<wire::IdentitySchemaContainer>>(response)
+                .await
+                .map_err(|e| anyhow::anyhow!("kratos list_identity_schemas failed: {e}"))?,
+        );
+        let Some(ref next) = cursor else {
+            return Ok(schemas);
+        };
+        anyhow::ensure!(
+            seen.insert(next.clone()),
+            "Kratos schema pagination repeated a cursor"
+        );
+    }
+    anyhow::bail!("Kratos schema listing exceeded 1000 pages")
 }
 
 /// Generate a one-shot recovery code for an identity. Returns the plaintext

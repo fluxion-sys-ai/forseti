@@ -1558,6 +1558,84 @@ async fn recovery_code_and_link() {
 // --- status page ----------------------------------------------------------------
 
 #[tokio::test]
+async fn schema_documents_follow_relative_next_on_configured_endpoint() {
+    let first = Reply {
+        link: Some("</schemas?page=2&page_token=abc%2Bdef>; rel=\"next\""),
+        ..ok(IDENTITY_SCHEMAS)
+    };
+    let stub = Stub::new(vec![
+        first,
+        ok(r#"[{"id":"legacy","schema":{"properties":{"traits":{"properties":{}}}}}]"#),
+    ])
+    .await;
+    // Exercise the startup diagnostic itself: only the second schema should warn.
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for Log {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    use tracing::instrument::WithSubscriber;
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .json()
+        .with_max_level(tracing::Level::WARN)
+        .with_writer(move || writer.clone())
+        .finish();
+    let mut cfg = crate::config::OAuthConfig::default();
+    cfg.profile_claims
+        .insert("nickname".into(), "traits.email".into());
+    let seen = stub.seen.clone();
+    let backend = KratosBackend {
+        clients: Arc::new(stub.clients),
+        https: false,
+    };
+    backend
+        .warn_on_profile_schema_mismatch(&cfg)
+        .with_subscriber(subscriber)
+        .await;
+    let raw = log.0.lock().unwrap();
+    let events: Vec<Value> = serde_json::Deserializer::from_slice(&raw)
+        .into_iter()
+        .collect::<serde_json::Result<_>>()
+        .unwrap();
+    let warnings: Vec<_> = events
+        .iter()
+        .map(|e| &e["fields"])
+        .filter(|f| f["claim"] == "nickname")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{events:?}");
+    assert_eq!(warnings[0]["schema_id"], "legacy");
+    assert_eq!(warnings[0]["path"], "traits.email");
+    assert!(
+        warnings[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not declared")
+    );
+    seen.lock().unwrap()[1].assert("GET", "/pub/schemas", Some("page_token=abc%2Bdef"));
+}
+
+#[tokio::test]
+async fn schema_pagination_rejects_partial_results_and_cursor_loops() {
+    let next = || Reply {
+        link: Some("<https://elsewhere.invalid/schemas?page=2>; rel=\"next\""),
+        ..ok(IDENTITY_SCHEMAS)
+    };
+    for last in [next(), reply(503, "unavailable")] {
+        let stub = Stub::new(vec![next(), last]).await;
+        assert!(schema_documents(&stub.clients.kratos_public).await.is_err());
+        stub.seen()[1].assert("GET", "/pub/schemas", Some("page=2"));
+    }
+}
+
+#[tokio::test]
 async fn schemas_follow_the_admin_redirect() {
     let stub = Stub::new(vec![
         Reply {

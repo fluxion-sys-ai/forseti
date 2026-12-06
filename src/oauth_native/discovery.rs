@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn request_flags_are_true() {
-        let doc = document(ISSUER, &[], true);
+        let doc = document(ISSUER, &[], true, &[]);
         for flag in [
             "request_parameter_supported",
             "request_uri_parameter_supported",
@@ -219,7 +219,7 @@ mod tests {
 
     #[tokio::test]
     async fn id_token_algs_include_rs256() {
-        let doc = document(ISSUER, &[], true);
+        let doc = document(ISSUER, &[], true, &[]);
         let algs = &doc["id_token_signing_alg_values_supported"];
         // OIDC Discovery 1.0 section 3: "The algorithm RS256 MUST be included."
         assert_eq!(algs, &json!(["RS256", "ES256"]));

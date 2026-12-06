@@ -15,7 +15,7 @@ impl KratosBackend {
             Ok(Ok(schemas)) if !schemas.is_empty() => schemas,
             _ => {
                 tracing::warn!(
-                    "OIDC profile mapping check skipped: Kratos /schemas unavailable, empty, or unreadable"
+                    "OIDC profile mapping check incomplete: could not read all Kratos schema pages, no schemas returned, or deadline exceeded"
                 );
                 return;
             }
@@ -48,19 +48,33 @@ fn declaration(root: &Value, path: &str) -> Declaration {
     for key in path.split('.') {
         // Bound chains of local JSON Pointer refs, including cyclic or unresolved schemas.
         let mut refs = 0;
+        if !std::ptr::eq(node, root) && node.get("$id").is_some() {
+            return Declaration::Unknown;
+        }
         while let Some(reference) = node.get("$ref") {
             refs += 1;
-            let Some(target) = reference
+            let Some(pointer) = reference
                 .as_str()
                 .and_then(|s| s.strip_prefix('#'))
                 .filter(|p| p.starts_with('/') && !p.contains('%'))
-                .and_then(|p| root.pointer(p))
             else {
                 return Declaration::Unknown;
             };
             if refs > 32 {
                 return Declaration::Unknown;
             }
+            // A pointer may jump into a nested resource without visiting its ancestors
+            // in the trait walk. Never resolve subsequent fragments against the outer root.
+            let mut prefix = pointer;
+            while let Some((parent, _)) = prefix.rsplit_once('/') {
+                if root.pointer(prefix).is_some_and(|n| n.get("$id").is_some()) {
+                    return Declaration::Unknown;
+                }
+                prefix = parent;
+            }
+            let Some(target) = root.pointer(pointer) else {
+                return Declaration::Unknown;
+            };
             node = target;
         }
         if let Some(child) = node.get("properties").and_then(|p| p.get(key)) {
@@ -112,6 +126,19 @@ mod tests {
                 &json!({"properties":{"traits":{"properties":{"name":{"type":"string"}}}}}),
                 "traits.name.first"
             ),
+            Declaration::Missing
+        );
+    }
+
+    #[test]
+    fn nested_schema_id_never_resolves_a_fragment_against_the_outer_document() {
+        let schema = json!({"$id":"https://example.org/outer", "definitions":{"shape":{"properties":{"outer_only":{}}}}, "properties":{"traits":{"$id":"inner", "definitions":{"shape":{"properties":{"inner_only":{}}}}, "properties":{"name":{"$ref":"#/definitions/shape"}}}}});
+        assert_ne!(
+            declaration(&schema, "traits.name.outer_only"),
+            Declaration::Found
+        );
+        assert_ne!(
+            declaration(&schema, "traits.name.inner_only"),
             Declaration::Missing
         );
     }
