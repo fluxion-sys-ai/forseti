@@ -1884,16 +1884,7 @@ fn build_id_token_claims(
             .unwrap_or_else(|| consent_locale.to_string());
         claims.insert("locale".to_string(), serde_json::Value::String(locale_val));
 
-        // The legacy username selector is shorthand; an explicit map entry wins.
-        let legacy = (!oauth.shares_portal_username()
-            && !oauth.profile_claims.contains_key("preferred_username"))
-        .then_some(("preferred_username", "traits.username"));
-        for (claim, path) in oauth
-            .profile_claims
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .chain(legacy)
-        {
+        for (claim, path) in oauth.profile_claim_paths() {
             claims.remove(claim);
             if let Some(value) = mapped_profile_claim(claim, path, traits) {
                 claims.insert(claim.to_owned(), value);

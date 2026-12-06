@@ -19,6 +19,7 @@ Keep the Kratos identity authoritative when switching consent UIs, without rewri
 
 ## Verification and rollout
 
+- At startup compare effective paths (including the legacy selector) with Kratos schema declarations. Warn by schema, never require optional values or gate readiness on Kratos.
 - Check nested and custom fields, absent/invalid values and collisions with defaults. Verify granted vs declined `profile`, URL safety, type rules, unchanged unmapped claims, access-token isolation and negative cases for config validation.
 - Verify a refresh narrowed to `openid` suppresses profile claims in both the built-in ID token and UserInfo, even for mappings later removed from config.
 - Test native identity rejection, native OAuth discovery and legacy username behavior. Exchange a fresh authorization code against an isolated Hydra/Kratos pair and compare ID token and UserInfo with and without `profile`.

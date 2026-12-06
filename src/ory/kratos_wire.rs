@@ -266,8 +266,7 @@ pub(super) struct DeleteMySessionsCount {
 #[derive(Debug, Deserialize)]
 pub(super) struct IdentitySchemaContainer {
     pub id: String,
-    #[serde(rename = "schema")]
-    _schema: Value,
+    pub schema: Value,
 }
 
 #[derive(Debug, Deserialize)]

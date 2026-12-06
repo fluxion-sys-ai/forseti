@@ -24,6 +24,8 @@ mod kratos;
 mod kratos_backend;
 #[cfg(feature = "identity-ory")]
 mod kratos_wire;
+#[cfg(feature = "identity-ory")]
+mod profile_schema;
 
 #[cfg(feature = "oauth-ory")]
 pub use hydra::HydraBackend;

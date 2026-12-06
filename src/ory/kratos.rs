@@ -886,11 +886,19 @@ pub async fn admin_remove_password(clients: &KratosClients, id: &str) -> Result<
 /// configuration page surfaces these so operators can see which schemas
 /// drive registration / profile shape. Unpaged; Kratos returns the full set in one page.
 pub async fn list_identity_schemas(clients: &KratosClients) -> Result<Vec<String>> {
-    let req = clients.kratos_admin.request(Method::GET, "/schemas");
-    let schemas: Vec<wire::IdentitySchemaContainer> = send_json(req)
+    Ok(schema_documents(&clients.kratos_admin)
+        .await?
+        .into_iter()
+        .map(|s| s.id)
+        .collect())
+}
+
+pub(super) async fn schema_documents(
+    endpoint: &Endpoint,
+) -> Result<Vec<wire::IdentitySchemaContainer>> {
+    send_json(endpoint.request(Method::GET, "/schemas"))
         .await
-        .map_err(|e| anyhow::anyhow!("kratos list_identity_schemas failed: {e}"))?;
-    Ok(schemas.into_iter().map(|s| s.id).collect())
+        .map_err(|e| anyhow::anyhow!("kratos list_identity_schemas failed: {e}"))
 }
 
 /// Generate a one-shot recovery code for an identity. Returns the plaintext

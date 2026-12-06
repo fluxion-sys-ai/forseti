@@ -654,6 +654,17 @@ impl OAuthConfig {
             && self.preferred_username_source == PreferredUsernameSource::Forseti
     }
 
+    /// Effective mappings, including the legacy Kratos username shorthand when not overridden.
+    pub(crate) fn profile_claim_paths(&self) -> impl Iterator<Item = (&str, &str)> {
+        let legacy = (self.preferred_username_source != PreferredUsernameSource::Forseti
+            && !self.profile_claims.contains_key("preferred_username"))
+        .then_some(("preferred_username", "traits.username"));
+        self.profile_claims
+            .iter()
+            .map(|(k, v)| (k.as_str(), v.as_str()))
+            .chain(legacy)
+    }
+
     fn validate_profile_claims(&self) -> anyhow::Result<()> {
         anyhow::ensure!(
             self.profile_claims.is_empty() || cfg!(feature = "identity-ory"),

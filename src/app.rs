@@ -169,6 +169,12 @@ pub(crate) async fn run() -> anyhow::Result<()> {
     #[cfg(not(any(feature = "identity-native", feature = "oauth-native")))]
     let cookie_secret = resolve_cookie_secret(cfg.security.cookie_secret.as_ref(), &cfg.self_.url);
     let (identity, oauth) = crate::backend::build_backends(&cfg, &db, &cookie_secret);
+    #[cfg(feature = "identity-ory")]
+    if cfg.oauth.profile_claim_paths().next().is_some() {
+        let identity = identity.clone();
+        let oauth = cfg.oauth.clone();
+        tokio::spawn(async move { identity.warn_on_profile_schema_mismatch(&oauth).await });
+    }
     #[cfg(feature = "oauth-native")]
     oauth.init().await?;
 
