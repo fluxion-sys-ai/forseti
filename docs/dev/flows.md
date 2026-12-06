@@ -1383,7 +1383,7 @@ Behaviour:
    reference config (`session.whoami.required_aal: highest_available`) an
    enrolled user is also forced to AAL2 via the whoami-403 path before this
    handler ever accepts the login, even when the RP didn't request `aal2`.
-6. Username step: when the RP asked for `profile`, the identity is new
+6. Username step: only with the default `oauth.preferred_username_source = "forseti"`. When the RP asked for `profile`, the identity is new
    (created within the hour, `Session::is_new_account`) and has no handle,
    302 to `/onboarding/username?return_to=<this login>` (`src/profiles/onboarding.rs`).
    The page saves through the same `settings::profile::save_username` the

@@ -46,6 +46,7 @@ settings-profile-public-label-username = Имя пользователя
 settings-profile-username-heading = Имя пользователя
 settings-profile-username-saved = Имя пользователя сохранено.
 settings-profile-username-save = Сохранить имя пользователя
+settings-profile-local-handle-hint = Это локальное имя пользователя Forseti. Приложения получают имя пользователя из Kratos. Локальное имя можно менять раз в 30 дней; освобождённое имя не сможет занять другой пользователь.
 settings-profile-username-hint = Буквы, цифры, точки, подчёркивания и дефисы. Приложения, которые создают для вас учётную запись, могут использовать его как ваше имя пользователя. Оставьте поле пустым — имя пользователя передаваться не будет. Менять его можно раз в 30 дней, а освобождённое имя пользователя больше никто не сможет занять.
 settings-profile-public-label-bio = О себе
 settings-profile-public-label-location = Местоположение

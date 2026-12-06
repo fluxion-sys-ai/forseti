@@ -46,6 +46,7 @@ settings-profile-public-label-username = Username
 settings-profile-username-heading = Username
 settings-profile-username-saved = Username saved.
 settings-profile-username-save = Save username
+settings-profile-local-handle-hint = This handle is local to Forseti. Apps receive your Kratos username instead. You can change this handle once every 30 days; nobody else can claim a handle you release.
 settings-profile-username-hint = Letters, digits, dots, underscores and hyphens. Apps that create an account for you may use this as your username there. Leave it empty and no username is shared. You can only change it once every 30 days, and a username you release can't be taken by anyone else.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Location

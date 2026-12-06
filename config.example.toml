@@ -179,6 +179,9 @@ support_email = "support@example.com"
 #
 # If the key is omitted, the code-baked default shown below is used.
 # [oauth]
+# Default: use the local Forseti handle. With identity-ory, set "kratos_username"
+# to share traits.username instead. Missing values are omitted, not filled from email.
+# preferred_username_source = "forseti"
 # device_verify_ip_rate_per_minute = 20
 # device_verify_ip_rate_per_hour   = 120
 # token_rate_per_minute            = 300

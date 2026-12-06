@@ -118,7 +118,9 @@
                  spellcheck="false"
                  placeholder="j.doe"
                  class="w-full bg-surface-container-lowest border border-outline-variant text-on-surface font-mono text-body-md rounded-lg py-stack-md px-stack-md focus:outline-none focus:border-primary focus:ring-1 focus:ring-primary">
-          <p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-profile-username-hint") }}</p>
+          <p class="font-body-sm text-body-sm text-on-surface-variant">
+            {% if shares_portal_username %}{{ chrome.t("settings-profile-username-hint") }}{% else %}{{ chrome.t("settings-profile-local-handle-hint") }}{% endif %}
+          </p>
         </div>
         <div>
           <button type="submit"

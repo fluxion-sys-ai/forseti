@@ -1435,7 +1435,7 @@ Sanity-check: on the Kratos build, omitting the section (or `enabled = false`) l
 
 ## Member profiles
 
-The **Username** form on `/settings/profile` is always available; it is the handle downstream apps read as `preferred_username` (see [Usernames](#usernames) below). Everything else is off by default. When `[profiles].enabled = true`:
+The **Username** form on `/settings/profile` is always available; it edits the local handle (the default source of `preferred_username`) (see [Usernames](#usernames) below). Everything else is off by default. When `[profiles].enabled = true`:
 
 - `/settings/profile` grows a **Public profile** form (bio, location, pronouns, website, avatar URL, links).
 - `/users/{identity_id}` renders a profile view — only when the viewer shares at least one org with the target. Anonymous viewers and non-sharing viewers see a 404 (not 403; no "this page exists" leak).
@@ -1450,9 +1450,20 @@ enabled = true
 
 ### OIDC exposure
 
-The `profile` scope always carries the handle when the user set one:
+By default, `preferred_username` comes from the Forseti handle. For deployments using Kratos as the username authority, set:
 
-- `preferred_username` — the handle the user chose, omitted when unset
+```toml
+[oauth]
+preferred_username_source = "kratos_username"
+```
+
+This reads only the top-level string `traits.username` on the subject's Kratos identity. A missing, non-string or blank value produces no claim; there is no fallback to the portal handle or email. It requires the `identity-ory` backend and granted `profile` scope. It works with `[profiles].enabled` off. Forseti skips handle onboarding in this mode; editing a portal handle does not change the claim. The default value is `"forseti"`; the environment override is `FORSETI_OAUTH__PREFERRED_USERNAME_SOURCE`.
+
+Before switching an existing issuer, compare proposed usernames with existing RP accounts **using each RP's normalization rules**. Verify each binding by `(iss, sub)` and disable username-based auto-linking or resolve collisions before rollout. Check that the Kratos schema and account lifecycle enforce the naming and reuse policy your clients expect. Forseti's local reservations, rename cooldown and tombstones do **not** protect an externally managed username. Clients must link accounts by `(iss, sub)`, not by a mutable username. Remove the option and restart to roll back; verify with a new authorization rather than an already issued token. No profiles or identities are migrated.
+
+The following claims fall under `profile`:
+
+- `preferred_username` — the configured username source, omitted when unset
 - `updated_at` — seconds since the epoch, last change to any portal-owned profile field
 
 With `[profiles].enabled` on it picks up two more standard claims when the user filled the fields:
@@ -1462,7 +1473,7 @@ With `[profiles].enabled` on it picks up two more standard claims when the user 
 
 #### Usernames
 
-The username field is what downstream apps read as `preferred_username`. Several of them provision a local account from it — Forgejo and Gitea derive the local username from this claim, and with `ACCOUNT_LINKING = auto` they will match an *existing* local account by it. That makes a recycled handle an account-takeover path, so Forseti is stricter than OIDC Core requires:
+By default, downstream apps read the Forseti handle as `preferred_username`. Several of them provision a local account from it — Forgejo and Gitea derive the local username from this claim, and with `ACCOUNT_LINKING = auto` they will match an *existing* local account by it. That makes a recycled handle an account-takeover path, so Forseti is stricter than OIDC Core requires:
 
 - 2 to 39 characters, ASCII letters, digits, `.`, `_`, `-`, starting and ending alphanumeric. No `@`, so a handle can never be confused with an email address.
 - Unique case-insensitively across the deployment, enforced by a unique index rather than an application check.

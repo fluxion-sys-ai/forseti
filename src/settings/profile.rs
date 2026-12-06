@@ -30,6 +30,7 @@ pub(crate) struct SettingsProfileTemplate {
     pub(crate) flow_messages: Vec<MessageView>,
     pub(crate) groups: GroupedNodes,
     pub(crate) profiles_enabled: bool,
+    pub(crate) shares_portal_username: bool,
     pub(crate) username: String,
     pub(crate) bio: String,
     pub(crate) location: String,

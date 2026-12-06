@@ -46,6 +46,7 @@ settings-profile-public-label-username = Benutzername
 settings-profile-username-heading = Benutzername
 settings-profile-username-saved = Benutzername gespeichert.
 settings-profile-username-save = Benutzername speichern
+settings-profile-local-handle-hint = Dieser Benutzername gilt nur für Forseti. Apps erhalten deinen Kratos-Benutzernamen. Eine Änderung ist alle 30 Tage möglich; freigegebene Namen bleiben für andere gesperrt.
 settings-profile-username-hint = Buchstaben, Ziffern, Punkte, Unterstriche und Bindestriche. Anwendungen, die ein Konto für Sie anlegen, verwenden diesen möglicherweise als Ihren dortigen Benutzernamen. Bleibt das Feld leer, wird kein Benutzername weitergegeben. Sie können ihn nur alle 30 Tage ändern, und ein freigegebener Benutzername kann von niemandem sonst übernommen werden.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Standort

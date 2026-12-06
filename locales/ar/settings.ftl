@@ -46,6 +46,7 @@ settings-profile-public-label-username = اسم المستخدم
 settings-profile-username-heading = اسم المستخدم
 settings-profile-username-saved = تم حفظ اسم المستخدم.
 settings-profile-username-save = حفظ اسم المستخدم
+settings-profile-local-handle-hint = هذا الاسم محلي في Forseti. تتلقى التطبيقات اسم المستخدم من Kratos. يمكنك تغيير الاسم المحلي مرة كل 30 يومًا، ولا يمكن لأي شخص آخر استخدام اسم تخلّيت عنه.
 settings-profile-username-hint = أحرف وأرقام ونقاط وشرطات سفلية وشرطات. قد تستخدمه التطبيقات التي تنشئ لك حسابًا كاسم المستخدم الخاص بك فيها. اتركه فارغًا فلا تتم مشاركة أي اسم مستخدم. يمكنك تغييره مرة واحدة كل 30 يومًا فقط، والاسم الذي تتخلى عنه لا يمكن لأي شخص آخر أخذه.
 settings-profile-public-label-bio = النبذة
 settings-profile-public-label-location = الموقع

@@ -1503,6 +1503,7 @@ async fn finalize_consent(state: &AppState, grant: ConsentGrant<'_>) -> Finalize
     }
 
     let id_token_session = build_id_token_claims(
+        state.cfg.oauth.preferred_username_source,
         identity.as_ref(),
         &grant_scope,
         &memberships,
@@ -1698,6 +1699,7 @@ fn released_claims(
 /// membership list; `groups` adds the active-org team slugs.
 #[allow(clippy::too_many_arguments)]
 fn build_id_token_claims(
+    username_source: crate::config::PreferredUsernameSource,
     identity: Option<&Identity>,
     grant_scope: &[String],
     memberships: &[crate::orgs::Membership],
@@ -1838,6 +1840,19 @@ fn build_id_token_claims(
                 }
             }
         }
+        let username = match username_source {
+            crate::config::PreferredUsernameSource::Forseti => profile
+                .and_then(|p| p.username.as_deref())
+                .filter(|s| !s.is_empty()),
+            #[cfg(feature = "identity-ory")]
+            crate::config::PreferredUsernameSource::KratosUsername => traits
+                .and_then(|t| t.get("username"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty()),
+        };
+        if let Some(username) = username {
+            claims.insert("preferred_username".into(), username.into());
+        }
         if let Some(p) = profile {
             // An https URL on a public host only: RPs fetch it.
             if let Some(url) = p
@@ -1851,16 +1866,6 @@ fn build_id_token_claims(
                 claims.insert(
                     "website".to_string(),
                     serde_json::Value::String(w.to_string()),
-                );
-            }
-            // Omitted rather than defaulted when unset: OIDC Core 5.3.2 wants
-            // an absent claim over an empty one, and synthesising the email
-            // here would leak it past the `email` scope and hand RPs an
-            // email-shaped value they'd key accounts on.
-            if let Some(u) = p.username.as_deref().filter(|s| !s.is_empty()) {
-                claims.insert(
-                    "preferred_username".to_string(),
-                    serde_json::Value::String(u.to_string()),
                 );
             }
             // Drift signal for RPs that cached an earlier handle.
@@ -2578,6 +2583,7 @@ mod tests {
     #[test]
     fn groups_claim_absent_without_scope() {
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["openid".to_string()],
             &[],
@@ -2594,6 +2600,7 @@ mod tests {
     #[test]
     fn groups_claim_empty_array_when_granted_no_teams() {
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["openid".to_string(), "groups".to_string()],
             &[],
@@ -2612,6 +2619,7 @@ mod tests {
     fn groups_claim_emits_slugs_and_truncation_flag() {
         let slugs = vec!["platform".to_string(), "sre".to_string()];
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["groups".to_string()],
             &[],
@@ -2711,6 +2719,7 @@ mod tests {
         let active = resolve_claim_active_org(None, &[], None);
         assert!(active.is_none());
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["openid".to_string(), "org".to_string(), "orgs".to_string()],
             &[],
@@ -2729,6 +2738,7 @@ mod tests {
     fn orgs_truncated_absent_when_under_cap() {
         let memberships = sample_memberships(3);
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["orgs".into()],
             &memberships,
@@ -2746,6 +2756,7 @@ mod tests {
     #[test]
     fn orgs_truncated_true_when_over_cap() {
         let v = build_id_token_claims(
+            Default::default(),
             None,
             &["orgs".into()],
             &[],
@@ -2771,6 +2782,77 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "identity-ory")]
+    fn kratos_username_is_authoritative_and_requires_granted_profile() {
+        use crate::config::PreferredUsernameSource::{Forseti, KratosUsername};
+        let local = crate::profiles::Profile {
+            username: Some("local".into()),
+            ..Default::default()
+        };
+        let claims = |source, scope: &str, traits, profile| {
+            let identity = Identity {
+                traits: Some(traits),
+                ..bare_identity()
+            };
+            build_id_token_claims(
+                source,
+                Some(&identity),
+                &[scope.into()],
+                &[],
+                None,
+                profile,
+                &[],
+                false,
+                false,
+                &en(),
+            )
+        };
+        let valid = serde_json::json!({"username": "Canonical", "email": "private@example.com"});
+        for profile in [None, Some(&local)] {
+            assert_eq!(
+                claims(KratosUsername, "profile", valid.clone(), profile)["preferred_username"],
+                "Canonical"
+            );
+            assert!(
+                claims(KratosUsername, "openid", valid.clone(), profile)
+                    .get("preferred_username")
+                    .is_none()
+            );
+        }
+        assert_eq!(
+            claims(Forseti, "profile", valid, Some(&local))["preferred_username"],
+            "local"
+        );
+        for value in [
+            serde_json::Value::Null,
+            serde_json::json!(42),
+            serde_json::json!("  "),
+            serde_json::json!(["name"]),
+        ] {
+            assert!(
+                claims(
+                    KratosUsername,
+                    "profile",
+                    serde_json::json!({"username":value}),
+                    Some(&local)
+                )
+                .get("preferred_username")
+                .is_none()
+            );
+        }
+        assert!(
+            claims(
+                KratosUsername,
+                "profile",
+                serde_json::json!({"email":"private@example.com"}),
+                Some(&local)
+            )
+            .get("preferred_username")
+            .is_none()
+        );
+    }
+
+    #[test]
     fn preferred_username_omitted_when_unset() {
         // Absent, not defaulted to the email: a synthesised email-shaped
         // handle is what RPs key accounts on (OIDC Core 5.7).
@@ -2779,6 +2861,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&bare_identity()),
             &["openid".to_string(), "profile".to_string()],
             &[],
@@ -2801,6 +2884,7 @@ mod tests {
                 ..Default::default()
             };
             build_id_token_claims(
+                Default::default(),
                 Some(&bare_identity()),
                 &["openid".to_string(), "profile".to_string()],
                 &[],
@@ -2837,6 +2921,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&bare_identity()),
             &["openid".to_string(), "profile".to_string()],
             &[],
@@ -2860,6 +2945,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&bare_identity()),
             &["openid".to_string(), "email".to_string()],
             &[],
@@ -2968,6 +3054,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&identity),
             &["openid".to_string(), "email".to_string()],
             &[],
@@ -2993,6 +3080,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&identity),
             &["openid".to_string(), "profile".to_string()],
             &[],
@@ -3017,6 +3105,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&identity),
             &["openid".to_string(), "profile".to_string()],
             &[],
@@ -3041,6 +3130,7 @@ mod tests {
             ..Default::default()
         };
         let v = build_id_token_claims(
+            Default::default(),
             Some(&identity),
             &["profile".to_string()],
             &[],

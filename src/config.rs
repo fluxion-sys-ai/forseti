@@ -526,10 +526,22 @@ pub struct AppEntry {
     pub url: String,
 }
 
+/// Source of the OIDC `preferred_username` claim under the granted `profile` scope.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum PreferredUsernameSource {
+    #[default]
+    Forseti,
+    #[cfg(feature = "identity-ory")]
+    KratosUsername,
+}
+
 /// OAuth2 bridge settings (consent UI copy in particular).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OAuthConfig {
+    #[serde(default)]
+    pub preferred_username_source: PreferredUsernameSource,
     /// Map of scope name → human-readable description for the consent screen.
     /// Unknown scopes fall back to the raw scope name.
     #[serde(default)]
@@ -2411,6 +2423,35 @@ mod tests {
         let mut c = AppConfig::test_fixture();
         c.email = email;
         c
+    }
+
+    #[test]
+    fn preferred_username_source_defaults_to_forseti_and_checks_backend() {
+        let parse = |cfg| {
+            Figment::new()
+                .merge(Toml::string(cfg))
+                .extract::<OAuthConfig>()
+        };
+        assert_eq!(
+            parse("").unwrap().preferred_username_source,
+            PreferredUsernameSource::Forseti
+        );
+        let configured = parse(r#"preferred_username_source = "kratos_username""#);
+        #[cfg(feature = "identity-ory")]
+        assert_eq!(
+            configured.unwrap().preferred_username_source,
+            PreferredUsernameSource::KratosUsername
+        );
+        #[cfg(feature = "identity-native")]
+        assert!(configured.is_err());
+    }
+
+    #[test]
+    fn unknown_preferred_username_source_is_rejected() {
+        let parsed = Figment::new()
+            .merge(Toml::string(r#"preferred_username_source = "typo""#))
+            .extract::<OAuthConfig>();
+        assert!(parsed.is_err());
     }
 
     #[test]
