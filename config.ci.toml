@@ -24,7 +24,7 @@ url = "http://localhost:3000"
 extra_form_action = ["http://host.containers.internal:8092"]
 
 [brand]
-name          = "Forseti CI"
+name          = "Fluxion"
 support_email = "support@example.com"
 
 # Playground / integration-test overrides (NOT production values).

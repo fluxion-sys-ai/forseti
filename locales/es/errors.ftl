@@ -77,7 +77,7 @@ error-page-oauth-title = La solicitud de inicio de sesión falló
 # Página de acceso denegado del control de administración (admin/forbidden.html), establecida en Rust.
 error-admin-access-denied-title = Acceso denegado
 error-admin-access-denied-body = Su cuenta no está autorizada para usar las herramientas de administración.
-error-admin-access-denied-forseti-body = Su cuenta no está autorizada para usar las herramientas de administración de todo Forseti.
+error-admin-access-denied-forseti-body = Su cuenta no está autorizada para usar las herramientas de administración de todo Fluxion.
 error-admin-access-denied-org-body = No tiene acceso de administración a esa organización.
 
 # SAML bloqueado

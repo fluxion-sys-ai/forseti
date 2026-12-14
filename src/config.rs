@@ -512,8 +512,10 @@ impl BrandConfig {
     }
 }
 
+pub(crate) const DEFAULT_BRAND_NAME: &str = "Fluxion";
+
 fn default_brand_name() -> String {
-    "Forseti".to_string()
+    DEFAULT_BRAND_NAME.to_string()
 }
 
 /// One card on the dashboard "Your apps" section. Configured per deployment.

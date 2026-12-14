@@ -75,7 +75,7 @@ pub async fn pam_client_is_public(oauth: &OAuthImpl, posix: &PosixConfig) -> Res
 pub(crate) fn pam_client_model(client_id: &str, secret: Option<&str>) -> OAuthClient {
     OAuthClient {
         client_id: Some(client_id.to_string()),
-        client_name: Some("Forseti Linux PAM (device auth)".to_string()),
+        client_name: Some("Fluxion Linux PAM (device auth)".to_string()),
         client_secret: secret.map(str::to_string),
         grant_types: Some(vec![DEVICE_CODE_GRANT.to_string()]),
         // Hydra requires the `code` response type registered for the login/consent

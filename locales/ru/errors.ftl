@@ -77,7 +77,7 @@ error-page-oauth-title = Запрос на вход не выполнен
 # Страница запрета доступа администратора (admin/forbidden.html), задаётся в Rust.
 error-admin-access-denied-title = Доступ запрещён
 error-admin-access-denied-body = Ваш аккаунт не имеет прав на использование инструментов администратора.
-error-admin-access-denied-forseti-body = Ваш аккаунт не имеет прав на использование общесистемных инструментов администратора Forseti.
+error-admin-access-denied-forseti-body = Ваш аккаунт не имеет прав на использование общесистемных инструментов администратора Fluxion.
 error-admin-access-denied-org-body = У вас нет прав администратора в этой организации.
 
 # SAML заблокирован

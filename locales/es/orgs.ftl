@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = Cambiar a interno
 orgs-confirm-switch-external = ¿Cambiar a externo? Esto habilita la página de registro público y restringe el directorio de miembros solo a administradores.
 orgs-confirm-switch-internal = ¿Cambiar a interno? Esto deshabilita la página de registro público. Los miembros existentes conservan su membresía.
 orgs-danger-heading = Zona de peligro
-orgs-danger-delete-body = Eliminar de forma permanente esta organización. Forseti lo rechaza si todavía hay clientes de OAuth2 asociados.
+orgs-danger-delete-body = Eliminar de forma permanente esta organización. Fluxion lo rechaza si todavía hay clientes de OAuth2 asociados.
 orgs-danger-delete-action = Eliminar organización
 orgs-confirm-delete-org = ¿Eliminar { $name }? Esto no se puede deshacer.
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = Guardar política
 
 # Página de personalización de marca (branding.html)
 orgs-branding-page-heading = Personalización de marca
-orgs-branding-subtitle-prefix = Anule la marca predeterminada de Forseti con el logotipo y el correo electrónico de soporte de esta organización. Recurre a
+orgs-branding-subtitle-prefix = Anule la marca predeterminada de Fluxion con el logotipo y el correo electrónico de soporte de esta organización. Recurre a
 orgs-branding-subtitle-infix = en
 orgs-branding-subtitle-suffix = cuando no está definido.
 orgs-branding-field-logo-url = URL del logotipo

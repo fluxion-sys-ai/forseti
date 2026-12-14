@@ -2,19 +2,22 @@
    cookie-stripped-iframe localStorage mirror) never flashes. For explicit
    Light/Dark the server already rendered the class — this is a no-op. Must run
    synchronously in <head>. #}
-<meta name="theme-color" content="#fcf8fa">
+<meta name="theme-color" content="#ffffff">
 <script>
   (function () {
     try {
       var el = document.documentElement;
-      var pref = localStorage.getItem('forseti_theme') || el.getAttribute('data-theme') || 'system';
-      if (pref !== 'light' && pref !== 'dark' && pref !== 'system') pref = 'system';
+      var pref = null;
+      try { pref = localStorage.getItem('forseti_theme'); } catch (e) {}
+      if (pref !== 'light' && pref !== 'dark' && pref !== 'system') {
+        pref = el.getAttribute('data-theme') || 'light';
+      }
       var dark = pref === 'dark' ||
         (pref === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
       el.classList.toggle('dark', dark);
       el.setAttribute('data-theme', pref);
       var meta = document.querySelector('meta[name="theme-color"]');
-      if (meta) meta.setAttribute('content', dark ? '#131314' : '#fcf8fa');
+      if (meta) meta.setAttribute('content', dark ? '#09090b' : '#ffffff');
     } catch (e) {}
   })();
 </script>

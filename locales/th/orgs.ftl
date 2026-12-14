@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = เปลี่ยนเป็นภ�
 orgs-confirm-switch-external = เปลี่ยนเป็นภายนอกหรือไม่ การดำเนินการนี้จะเปิดหน้าลงทะเบียนสาธารณะและจำกัดรายชื่อสมาชิกให้เฉพาะผู้ดูแลระบบเท่านั้น
 orgs-confirm-switch-internal = เปลี่ยนเป็นภายในหรือไม่ การดำเนินการนี้จะปิดหน้าลงทะเบียนสาธารณะ สมาชิกปัจจุบันจะยังคงเป็นสมาชิกอยู่
 orgs-danger-heading = โซนอันตราย
-orgs-danger-delete-body = ลบองค์กรนี้แบบถาวร Forseti จะปฏิเสธหากยังมีไคลเอนต์ OAuth2 ที่เชื่อมโยงอยู่
+orgs-danger-delete-body = ลบองค์กรนี้แบบถาวร Fluxion จะปฏิเสธหากยังมีไคลเอนต์ OAuth2 ที่เชื่อมโยงอยู่
 orgs-danger-delete-action = ลบองค์กร
 orgs-confirm-delete-org = ลบ { $name } หรือไม่ การดำเนินการนี้ไม่สามารถย้อนกลับได้
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = บันทึกนโยบาย
 
 # หน้าแบรนด์ (branding.html)
 orgs-branding-page-heading = แบรนด์
-orgs-branding-subtitle-prefix = แทนที่แบรนด์เริ่มต้นของ Forseti ด้วยโลโก้และอีเมลฝ่ายสนับสนุนขององค์กรนี้ จะกลับไปใช้
+orgs-branding-subtitle-prefix = แทนที่แบรนด์เริ่มต้นของ Fluxion ด้วยโลโก้และอีเมลฝ่ายสนับสนุนขององค์กรนี้ จะกลับไปใช้
 orgs-branding-subtitle-infix = ใน
 orgs-branding-subtitle-suffix = เมื่อไม่ได้ตั้งค่า
 orgs-branding-field-logo-url = URL โลโก้

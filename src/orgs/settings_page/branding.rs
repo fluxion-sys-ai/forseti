@@ -52,6 +52,7 @@ struct BrandingFormValues {
 
 impl BrandingFormValues {
     fn from_org(org: &Org) -> Self {
+        let defaults = theming::preset::lookup("default");
         Self {
             logo_url: org.logo_url.clone().unwrap_or_default(),
             support_email: org.support_email.clone().unwrap_or_default(),
@@ -59,15 +60,15 @@ impl BrandingFormValues {
             brand_primary: org
                 .brand_primary
                 .clone()
-                .unwrap_or_else(|| "#000000".to_string()),
+                .unwrap_or_else(|| defaults.primary.as_str().to_string()),
             brand_on_primary: org
                 .brand_on_primary
                 .clone()
-                .unwrap_or_else(|| "#ffffff".to_string()),
+                .unwrap_or_else(|| defaults.on_primary.as_str().to_string()),
             brand_secondary: org
                 .brand_secondary
                 .clone()
-                .unwrap_or_else(|| "#555f73".to_string()),
+                .unwrap_or_else(|| defaults.secondary.as_str().to_string()),
             public_login_enabled: org.public_login_enabled == 1,
         }
     }
@@ -75,6 +76,7 @@ impl BrandingFormValues {
     // Colour inputs require a valid hex; an empty submitted value falls back to
     // the same defaults the GET path uses.
     fn from_form(form: &BrandingForm) -> Self {
+        let defaults = theming::preset::lookup("default");
         let color = |v: &str, default: &str| {
             let v = v.trim();
             if v.is_empty() {
@@ -87,9 +89,9 @@ impl BrandingFormValues {
             logo_url: form.logo_url.trim().to_string(),
             support_email: form.support_email.trim().to_string(),
             theme_preset: form.theme_preset.trim().to_string(),
-            brand_primary: color(&form.brand_primary, "#000000"),
-            brand_on_primary: color(&form.brand_on_primary, "#ffffff"),
-            brand_secondary: color(&form.brand_secondary, "#555f73"),
+            brand_primary: color(&form.brand_primary, defaults.primary.as_str()),
+            brand_on_primary: color(&form.brand_on_primary, defaults.on_primary.as_str()),
+            brand_secondary: color(&form.brand_secondary, defaults.secondary.as_str()),
             public_login_enabled: form.request_public_login.is_some(),
         }
     }
@@ -599,6 +601,15 @@ mod tests {
             brand_secondary: secondary.to_string(),
             request_public_login: request_public_login.map(str::to_string),
         }
+    }
+
+    #[test]
+    fn branding_error_form_uses_default_preset_for_empty_colors() {
+        let defaults = theming::preset::lookup("default");
+        let values = BrandingFormValues::from_form(&form("", "", "#eeeeee", "", None));
+        assert_eq!(values.brand_primary, defaults.primary.as_str());
+        assert_eq!(values.brand_on_primary, "#eeeeee");
+        assert_eq!(values.brand_secondary, defaults.secondary.as_str());
     }
 
     #[test]

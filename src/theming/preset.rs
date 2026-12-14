@@ -10,6 +10,8 @@ pub struct Preset {
 }
 
 pub const ALL: &[&str] = &["default", "midnight", "cyberpunk"];
+pub(super) const DEFAULT_PRIMARY: &str = "#18181b";
+pub(super) const DEFAULT_PRIMARY_DARK: &str = "#fafafa";
 
 fn c(s: &str) -> Color {
     parse_color(s).expect("built-in preset colors are valid by construction")
@@ -31,9 +33,9 @@ pub fn lookup(name: &str) -> Preset {
         },
         _ => Preset {
             name: "default",
-            primary: c("#000000"),
-            on_primary: c("#ffffff"),
-            secondary: c("#555f73"),
+            primary: c(DEFAULT_PRIMARY),
+            on_primary: c("#fafafa"),
+            secondary: c("#4f46e5"),
         },
     }
 }

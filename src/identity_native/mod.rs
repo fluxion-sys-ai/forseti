@@ -172,7 +172,11 @@ impl NativeBackend {
         hash_permits: Arc<Semaphore>,
     ) -> Self {
         let brand = cfg.brand.name.trim();
-        let site_name = if brand.is_empty() { "Forseti" } else { brand };
+        let site_name = if brand.is_empty() {
+            crate::config::DEFAULT_BRAND_NAME
+        } else {
+            brand
+        };
         Self {
             db: db.clone(),
             settings: cfg.identity.clone(),

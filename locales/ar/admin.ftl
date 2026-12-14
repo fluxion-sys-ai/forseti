@@ -56,7 +56,7 @@ admin-identity-action-remove-password = إزالة كلمة المرور
 dialog-remove-password-failed-title = فشل إزالة كلمة المرور
 dialog-remove-password-body-native = يزيل هذا كلمة مرور الهوية. يتم تسجيل خروج جميع جلسات المتصفح الخاصة بالهوية، ويتلقى المستخدم بريدًا إلكترونيًا بشأن التغيير. إذا كانت كلمة المرور طريقة تسجيل الدخول الوحيدة، يعيّن المستخدم كلمة مرور جديدة عبر استرداد الحساب.
 dialog-remove-password-body-kratos = يزيل هذا كلمة مرور الهوية. يتم تسجيل خروج جميع جلسات المتصفح الخاصة بالهوية. يرفض Kratos الإزالة إذا كانت كلمة المرور طريقة تسجيل الدخول الوحيدة؛ ويتم تسجيل خروج الجلسات في كل الأحوال.
-dialog-identity-disable-body = لن تتمكن الهوية من تسجيل الدخول بعد الآن. يتم إلغاء تسجيل دخولها عبر OAuth وأذونات التطبيقات وجلسات متصفح Forseti. إعادة تفعيلها لا تستعيد أيًا منها.
+dialog-identity-disable-body = لن تتمكن الهوية من تسجيل الدخول بعد الآن. يتم إلغاء تسجيل دخولها عبر OAuth وأذونات التطبيقات وجلسات متصفح Fluxion. إعادة تفعيلها لا تستعيد أيًا منها.
 admin-identity-section-traits = السمات
 admin-identity-section-addresses = العناوين القابلة للتحقق
 admin-identity-addresses-empty = لا توجد عناوين قابلة للتحقق على هذه الهوية.
@@ -153,7 +153,7 @@ admin-client-field-redirect-uris = معرّفات إعادة التوجيه (URI
 admin-client-field-redirect-uris-hint = واحد في كل سطر (أو مفصولة بفواصل).
 admin-client-field-post-logout-uris = معرّفات إعادة التوجيه بعد تسجيل الخروج
 admin-client-section-logout-fanout = توزيع تسجيل الخروج في OIDC
-admin-client-section-logout-fanout-desc = عندما ينهي المستخدم جلسته عبر Forseti، يُخطر خادم التفويض العملاء على هذه المعرّفات ليتمكّن كل تطبيق من مسح جلسته المحلية. اتركه فارغًا لاستثناء هذا العميل من التوزيع.
+admin-client-section-logout-fanout-desc = عندما ينهي المستخدم جلسته عبر Fluxion، يُخطر خادم التفويض العملاء على هذه المعرّفات ليتمكّن كل تطبيق من مسح جلسته المحلية. اتركه فارغًا لاستثناء هذا العميل من التوزيع.
 admin-client-field-backchannel-uri = معرّف تسجيل الخروج عبر القناة الخلفية
 admin-client-field-backchannel-uri-hint = يرسل خادم التفويض عبر POST رمز تسجيل خروج موقّعًا هنا (من خادم إلى خادم). عادةً ما يكون ذا معنى فقط لتطبيقات الويب المُقدَّمة من الخادم وواجهات BFF.
 admin-client-field-backchannel-sid-prefix = يتطلب مطالبة
@@ -264,7 +264,7 @@ admin-resources-action-enable = تفعيل
 admin-resources-action-disable = تعطيل
 admin-resources-action-recheck = إعادة الفحص
 admin-resources-action-delete = حذف
-admin-resources-corroboration-note = التحقق إرشادي فقط: يجلب Forseti مستند بيانات التعريف RFC 9728 الخاص بالمورد ويتحقق من أنه يذكر هذا المورد وهذا المُصدر. ولا يمنع التسجيل أو الموافقة أبدًا.
+admin-resources-corroboration-note = التحقق إرشادي فقط: يجلب Fluxion مستند بيانات التعريف RFC 9728 الخاص بالمورد ويتحقق من أنه يذكر هذا المورد وهذا المُصدر. ولا يمنع التسجيل أو الموافقة أبدًا.
 
 # Resource registry new (resource_new.html)
 admin-resources-new-page-title = تسجيل مورد
@@ -289,7 +289,7 @@ admin-resources-self-service-field-claim-hint = إحدى مطالبات رمز �
 admin-resources-self-service-field-issuer = عنوان URL لجهة الإصدار
 admin-resources-self-service-field-issuer-hint = تمامًا كما يذكره مستند الاكتشاف لدى جهة الإصدار، حرفًا بحرف، مع الشرطة المائلة الأخيرة أو بدونها. لا يحتوي مُصدِر Forgejo عليها.
 admin-resources-self-service-field-client-id = معرّف العميل
-admin-resources-self-service-field-client-id-hint = عميل OAuth عام لدى جهة الإصدار، مع PKCE وعنوان إعادة التوجيه /settings/resource-claims/callback على Forseti هذا.
+admin-resources-self-service-field-client-id-hint = عميل OAuth عام لدى جهة الإصدار، مع PKCE وعنوان إعادة التوجيه /settings/resource-claims/callback على Fluxion هذا.
 admin-resources-self-service-field-template = قالب القيمة
 admin-resources-self-service-field-template-hint = أحرف وأرقام و'_' و'.' و':' و'-'، مع {"{sub}"} واحد بالضبط (المعرّف لدى جهة الإصدار) و{"{uuid}"} واحد على الأكثر (يُدخله المستخدم). Forgejo: u:{"{sub}"}:{"{uuid}"}
 admin-resources-self-service-field-id-token-alg = خوارزمية رمز المعرّف (ID token)
@@ -336,7 +336,7 @@ admin-status-courier-never = أبدًا
 admin-status-section-audit = التدقيق
 admin-status-audit-write-failures = فشل كتابة التدقيق (منذ الإقلاع)
 admin-status-audit-write-failures-note-prefix = يمكن استرداد الصفوف من أسطر
-admin-status-audit-write-failures-note-suffix = المهيكلة على stderr التي يصدرها Forseti وقت الفشل.
+admin-status-audit-write-failures-note-suffix = المهيكلة على stderr التي يصدرها Fluxion وقت الفشل.
 admin-status-audit-webhook-rejected = خطاف ويب التدقيق مرفوض (منذ الإقلاع)
 admin-status-audit-webhook-rejected-note-prefix = حمولات مشوّهة أو إجراءات غير معروفة، على الأرجح عدم تطابق في خطاف/إعدادات Kratos. تحقق من
 admin-status-audit-webhook-rejected-note-suffix = سجلات التحذير.
@@ -350,7 +350,7 @@ admin-status-license-oss-prefix = نشر من فئة المصدر المفتوح
 admin-status-license-oss-link = فعّل ترخيصًا
 admin-status-license-oss-suffix = لفتح الميزات المميزة.
 admin-status-section-build = إصدارات البناء
-admin-status-build-forseti = Forseti
+admin-status-build-forseti = Fluxion
 admin-status-build-kratos = Kratos
 admin-status-build-hydra = Hydra
 admin-status-build-database = قاعدة البيانات
@@ -395,7 +395,7 @@ admin-config-schemas-empty = لا توجد مخططات هوية مُسجَّل�
 
 # قائمة التدقيق (audit.html)
 admin-audit-page-title = التدقيق
-admin-audit-subtitle = سجل أحداث للإلحاق فقط. يسجّل إجراءات الإدارة من جانب Forseti، ومِنح OAuth، وتغييرات الجلسات، واكتمال تدفّقات Kratos المُسلَّمة عبر خطاف الويب. الاحتفاظ مُهيّأ من قِبل المشغّل (`[audit].audit_retention_days`)؛ التقليم أمر فرعي في CLI، وليس تلقائيًا.
+admin-audit-subtitle = سجل أحداث للإلحاق فقط. يسجّل إجراءات الإدارة من جانب Fluxion، ومِنح OAuth، وتغييرات الجلسات، واكتمال تدفّقات Kratos المُسلَّمة عبر خطاف الويب. الاحتفاظ مُهيّأ من قِبل المشغّل (`[audit].audit_retention_days`)؛ التقليم أمر فرعي في CLI، وليس تلقائيًا.
 admin-audit-filter-email = البريد الإلكتروني يحتوي على
 admin-audit-filter-action = بادئة الإجراء
 admin-audit-filter-severity = الخطورة
@@ -523,7 +523,7 @@ admin-posix-new-action-cancel = إلغاء
 
 # قائمة المضيفات (hosts_list.html)
 admin-hosts-page-title = المضيفات
-admin-hosts-subtitle = آلات Linux المُسجَّلة مقابل مُحلِّل POSIX/NSS في Forseti. يصادق كل مضيف بسرّ لمرة واحدة تكشفه عند التسجيل.
+admin-hosts-subtitle = آلات Linux المُسجَّلة مقابل مُحلِّل POSIX/NSS في Fluxion. يصادق كل مضيف بسرّ لمرة واحدة تكشفه عند التسجيل.
 admin-hosts-action-enroll = تسجيل مضيف
 admin-hosts-credential-heading = بيانات اعتماد المضيف (تُعرَض مرة واحدة)
 admin-hosts-credential-note-prefix = الصيغة هي
@@ -598,7 +598,7 @@ admin-trusted-issuers-error-key = يجب أن يكون المفتاح JWK عام
 admin-trusted-issuers-error-scope = أدخل نطاقًا واحدًا على الأقل، كرموز نطاق مفصولة بمسافات غير openid وoffline وoffline_access.
 admin-trusted-issuers-error-days = أدخل عدد أيام من 1 إلى 365.
 admin-trusted-issuers-error-duplicate = لدى جهة الإصدار هذه صف بالفعل لهذا الموضوع ومعرّف المفتاح هذا.
-admin-trusted-issuers-error-own-issuer = هذه جهة إصدار Forseti نفسها. لا يمكن قبول رموزها كتأكيدات منح.
+admin-trusted-issuers-error-own-issuer = هذه جهة إصدار Fluxion نفسها. لا يمكن قبول رموزها كتأكيدات منح.
 admin-trusted-issuers-error-unavailable-title = جهات الإصدار الموثوقة غير متاحة
 admin-trusted-issuers-error-unavailable-body = تعذّر تحميل جهات الإصدار الموثوقة أو تغييرها. حاول مرة أخرى بعد قليل.
 admin-trusted-issuers-delete-title = حذف جهة الإصدار الموثوقة هذه؟
@@ -607,7 +607,7 @@ admin-trusted-issuers-delete-submit = حذف جهة الإصدار الموثو�
 
 # قائمة الدخول الموحّد SAML (saml_list.html)
 admin-saml-page-title = الدخول الموحّد SAML
-admin-saml-subtitle = اتصالات SAML للمؤسسات، واحد لكل مؤسسة. بيانات مزوّد الهوية والشهادات تعيش في Jackson؛ يحتفظ Forseti بصف الربط ومفتاح التفعيل.
+admin-saml-subtitle = اتصالات SAML للمؤسسات، واحد لكل مؤسسة. بيانات مزوّد الهوية والشهادات تعيش في Jackson؛ يحتفظ Fluxion بصف الربط ومفتاح التفعيل.
 admin-saml-action-new = اتصال جديد
 admin-saml-grace-notice = الترخيص في فترة السماح. اتصالات SAML للقراءة فقط حتى يُجدَّد الترخيص. تستمر عمليات الدخول الموحّد في العمل.
 admin-saml-col-org = المؤسسة
@@ -642,7 +642,7 @@ admin-saml-new-field-name = اسم الاتصال
 admin-saml-new-name-hint = لسجلاتك فقط؛ لا يراه الأعضاء أبدًا.
 admin-saml-new-field-metadata-url = رابط البيانات الوصفية
 admin-saml-new-metadata-url-hint = اتركه فارغًا عند لصق XML الخام أدناه.
-admin-saml-new-metadata-url-https-note = يجلب Forseti الرابط بنفسه: عبر HTTPS ومن مضيف عام فقط. لبيانات مزوّد الهوية عبر HTTP العادي أو من مضيف داخلي، الصق XML أدناه بدلًا من ذلك.
+admin-saml-new-metadata-url-https-note = يجلب Fluxion الرابط بنفسه: عبر HTTPS ومن مضيف عام فقط. لبيانات مزوّد الهوية عبر HTTP العادي أو من مضيف داخلي، الصق XML أدناه بدلًا من ذلك.
 admin-saml-new-field-metadata-xml = البيانات الوصفية XML
 admin-saml-new-metadata-xml-hint = اتركه فارغًا عند استخدام رابط بيانات وصفية أعلاه.
 admin-saml-new-action-create = إنشاء اتصال
@@ -666,8 +666,8 @@ admin-client-field-pkce-hint-part3 = ). هذه العلامة لنيّة الم�
 admin-client-field-pkce-hint-native = العملاء العامّون (طريقة مصادقة none عند نقطة نهاية الرموز) يحتاجون دائمًا إلى PKCE. هذه العلامة لنيّة المشغّل.
 
 # client_form.html + client_show.html - تلميح خطاف الويب (شيفرة: account-purged, /.well-known/webhook-jwks.json)
-admin-client-field-webhook-hint-part1 = عندما يحذف مستخدم نفسه، يرسل Forseti عبر POST رمز حدث أمني RFC 8417 (RISC
-admin-client-field-webhook-hint-part2 = ) هنا. اتركه فارغًا للانسحاب. يتحقق المستقبِلون من JWS مقابل JWKS الخاص بـ Forseti على
+admin-client-field-webhook-hint-part1 = عندما يحذف مستخدم نفسه، يرسل Fluxion عبر POST رمز حدث أمني RFC 8417 (RISC
+admin-client-field-webhook-hint-part2 = ) هنا. اتركه فارغًا للانسحاب. يتحقق المستقبِلون من JWS مقابل JWKS الخاص بـ Fluxion على
 admin-client-field-webhook-hint-part3 = .
 
 # client_show.html - وصف النطاقات غير الموثّقة (شيفرة: [oauth.scope_descriptions], config.toml)

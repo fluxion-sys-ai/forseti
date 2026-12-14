@@ -1,12 +1,7 @@
 //! Shared page-chrome view-model embedded in every template struct.
 //!
-//! `base.html`, `card.html`, and `admin/admin_shell.html` all consume the
-//! same four fields (brand, version, user_email, csrf_token). Before this
-//! struct existed each child template re-declared them as four flat
-//! fields, so adding a new chrome field meant editing ~34 structs and
-//! every constructor. The embedded-struct shape collapses that to one
-//! place: add a field here, then read it from `chrome.<field>` in the
-//! base template.
+//! `base.html`, `card.html`, and the admin shell read common fields
+//! through `chrome` rather than duplicating them in each page template.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -19,7 +14,6 @@ use crate::config::BrandConfig;
 use crate::extractors::{Csrf, OptionalSession, app_state};
 use crate::locale::{LanguageIdentifier, dir_for};
 use crate::state::AppState;
-use crate::web::FORSETI_VERSION;
 
 /// Build the "<customer> · <email>" licensee watermark from the runtime
 /// license, or `None` when unlicensed. Shared by `with_license_watermark`
@@ -125,13 +119,10 @@ where
     }
 }
 
-/// Page chrome shared by every template that extends `base.html` or
-/// `card.html`. The four fields show up in the header (`user_email`,
-/// `csrf_token` for the logout button) and footer (`version`,
-/// `brand.name`).
+/// Shared branding, locale and session information for templates that
+/// extend `base.html` or `card.html`.
 pub(crate) struct PageChrome {
     pub(crate) brand: BrandConfig,
-    pub(crate) version: &'static str,
     /// Empty string for anonymous pages — `base.html` hides the
     /// "Signed in as / Sign out" block when empty.
     pub(crate) user_email: String,
@@ -248,11 +239,10 @@ impl PageChrome {
         );
         Self {
             brand,
-            version: FORSETI_VERSION,
             user_email,
             csrf_token,
             is_admin,
-            theme_pref: crate::theme::ThemePref::System,
+            theme_pref: crate::theme::ThemePref::default(),
             locale,
             theme_css_root: theme.css_root(),
             theme_css_dark: theme.css_dark(),
@@ -269,11 +259,24 @@ impl PageChrome {
         self
     }
 
-    /// Point the card icon at the tenant's uploaded logo instead of the
-    /// operator default.
+    /// Use the tenant’s uploaded logo instead of the operator default.
     pub(crate) fn with_logo_slug(mut self, slug: String) -> Self {
         self.logo_slug = Some(slug);
         self
+    }
+
+    pub(crate) fn brand_logo_url(&self) -> Cow<'_, str> {
+        if let Some(slug) = &self.logo_slug {
+            return Cow::Owned(format!("/branding/{slug}/logo"));
+        }
+        Cow::Borrowed(
+            self.brand
+                .logo_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| !url.is_empty())
+                .unwrap_or("/static/fluxion-logo.svg"),
+        )
     }
 
     /// Stamp the licensee identity from the runtime license handle so the
@@ -585,6 +588,22 @@ mod tests {
         assert_eq!(
             chrome_with_logo("https://example.com/logo.svg?v=2").logo_url_css(),
             "https://example.com/logo.svg?v=2"
+        );
+    }
+
+    #[test]
+    fn logo_uses_upload_then_operator_url_then_fluxion_mark() {
+        assert_eq!(chrome("en").brand_logo_url(), "/static/fluxion-logo.svg");
+        assert_eq!(
+            chrome_with_logo("  ").brand_logo_url(),
+            "/static/fluxion-logo.svg"
+        );
+
+        let custom = chrome_with_logo("https://example.com/logo.svg");
+        assert_eq!(custom.brand_logo_url(), "https://example.com/logo.svg");
+        assert_eq!(
+            custom.with_logo_slug("example".into()).brand_logo_url(),
+            "/branding/example/logo"
         );
     }
 

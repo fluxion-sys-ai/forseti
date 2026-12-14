@@ -99,7 +99,7 @@ url = "http://localhost:3000"
 # extra_form_action = ["https://idp.example.com"]
 
 [brand]
-name          = "Forseti"
+name          = "Fluxion"
 support_email = "support@example.com"
 # logo_url    = "https://example.com/logo.svg"   # must be an absolute http(s) URL; anything else is a startup error
 # consent_intro = "The application below is requesting access to your account."
@@ -113,13 +113,13 @@ support_email = "support@example.com"
 # Operator identity string shown on pre-auth cards (login, consent, device
 # verify). The strongest anti-phishing lever against a tenant impersonating
 # the operator brand — NEVER set this from tenant-controlled input.
-# operator_trust_anchor = "Forseti"
+# operator_trust_anchor = "Fluxion"
 
-# Operator-editable legal pages: /privacy, /terms, /imprint. Forseti ships short
-# English defaults; to override, point `dir` at a directory and drop markdown
-# files named `{doc}.{locale}.md` in it (doc = privacy|terms|imprint). Resolution
-# per request: `{doc}.{locale}.md` -> `{doc}.en.md` -> the shipped default. So
-# `privacy.de.md` serves German visitors, `privacy.en.md` everyone else.
+# /privacy and /terms redirect to Fluxion’s official policies by default.
+# To serve instance-specific legal pages, set `dir` and supply Markdown files
+# named `{doc}.{locale}.md` (doc = privacy|terms|imprint). Local rendering falls
+# back from `{doc}.{locale}.md` to `{doc}.en.md` to the embedded template.
+# /imprint is always local and is not linked in the default footer.
 # A set-but-missing directory is a startup error (fail fast, not silent fallback).
 # [legal]
 # dir = "/etc/forseti/legal"

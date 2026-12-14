@@ -56,7 +56,7 @@ admin-identity-action-remove-password = 移除密码
 dialog-remove-password-failed-title = 移除密码失败
 dialog-remove-password-body-native = 此操作会移除该身份的密码。该身份的所有浏览器会话都将被登出，用户会收到一封关于此更改的邮件。如果密码是唯一的登录方式，用户可通过账号恢复设置新密码。
 dialog-remove-password-body-kratos = 此操作会移除该身份的密码。该身份的所有浏览器会话都将被登出。如果密码是唯一的登录方式，Kratos 会拒绝移除；无论如何，会话都会被登出。
-dialog-identity-disable-body = 该身份将无法再登录。其 OAuth 登录、应用授权和 Forseti 浏览器会话都会被撤销。重新启用不会恢复其中任何一项。
+dialog-identity-disable-body = 该身份将无法再登录。其 OAuth 登录、应用授权和 Fluxion 浏览器会话都会被撤销。重新启用不会恢复其中任何一项。
 admin-identity-section-traits = 属性
 admin-identity-section-addresses = 可验证地址
 admin-identity-addresses-empty = 该身份没有可验证地址。
@@ -153,7 +153,7 @@ admin-client-field-redirect-uris = 重定向 URI
 admin-client-field-redirect-uris-hint = 每行一条（或以逗号分隔）。
 admin-client-field-post-logout-uris = 退出后重定向 URI
 admin-client-section-logout-fanout = OIDC 退出广播
-admin-client-section-logout-fanout-desc = 当用户通过 Forseti 结束会话时，授权服务器会通知这些 URI，以便每个应用清除本地会话。留空即表示此客户端不参与广播。
+admin-client-section-logout-fanout-desc = 当用户通过 Fluxion 结束会话时，授权服务器会通知这些 URI，以便每个应用清除本地会话。留空即表示此客户端不参与广播。
 admin-client-field-backchannel-uri = 后端通道退出 URI
 admin-client-field-backchannel-uri-hint = 授权服务器会向此处 POST 一个签名的退出令牌（服务器到服务器）。通常只对服务端渲染的 Web 应用和 BFF 有意义。
 admin-client-field-backchannel-sid-prefix = 要求后端通道退出令牌中包含
@@ -264,7 +264,7 @@ admin-resources-action-enable = 启用
 admin-resources-action-disable = 禁用
 admin-resources-action-recheck = 重新检查
 admin-resources-action-delete = 删除
-admin-resources-corroboration-note = 核验仅供参考：Forseti 会获取资源的 RFC 9728 元数据文档，并检查其中是否声明了该资源和该颁发者。它绝不会阻止注册或同意。
+admin-resources-corroboration-note = 核验仅供参考：Fluxion 会获取资源的 RFC 9728 元数据文档，并检查其中是否声明了该资源和该颁发者。它绝不会阻止注册或同意。
 
 # Resource registry new (resource_new.html)
 admin-resources-new-page-title = 注册资源
@@ -289,7 +289,7 @@ admin-resources-self-service-field-claim-hint = 上方访问令牌声明之一�
 admin-resources-self-service-field-issuer = 签发方 URL
 admin-resources-self-service-field-issuer-hint = 与签发方发现文档中的写法逐字一致，末尾斜杠有无也须相同。Forgejo 的没有末尾斜杠。
 admin-resources-self-service-field-client-id = 客户端 ID
-admin-resources-self-service-field-client-id-hint = 签发方上的公共 OAuth 客户端，启用 PKCE，重定向 URI 为此 Forseti 上的 /settings/resource-claims/callback。
+admin-resources-self-service-field-client-id-hint = 签发方上的公共 OAuth 客户端，启用 PKCE，重定向 URI 为此 Fluxion 上的 /settings/resource-claims/callback。
 admin-resources-self-service-field-template = 值模板
 admin-resources-self-service-field-template-hint = 字母、数字、'_'、'.'、':' 和 '-'，恰好包含一个 {"{sub}"}（上游主体标识）且至多一个 {"{uuid}"}（由用户输入）。Forgejo：u:{"{sub}"}:{"{uuid}"}
 admin-resources-self-service-field-id-token-alg = ID 令牌算法
@@ -330,7 +330,7 @@ admin-status-courier-last-webhook = 最近一次审计 Webhook
 admin-status-courier-never = 从未
 admin-status-section-audit = 审计
 admin-status-audit-write-failures = 审计写入失败次数（自启动以来）
-admin-status-audit-write-failures-note-prefix = 可从失败时 Forseti 输出的结构化
+admin-status-audit-write-failures-note-prefix = 可从失败时 Fluxion 输出的结构化
 admin-status-audit-write-failures-note-suffix = stderr 行中恢复这些记录。
 admin-status-audit-webhook-rejected = 审计 Webhook 被拒次数（自启动以来）
 admin-status-audit-webhook-rejected-note-prefix = 载荷格式错误或动作未知，很可能是 Kratos 钩子／配置不匹配。请检查
@@ -345,7 +345,7 @@ admin-status-license-oss-prefix = 开源版部署。
 admin-status-license-oss-link = 激活许可证
 admin-status-license-oss-suffix = 以解锁高级功能。
 admin-status-section-build = 构建版本
-admin-status-build-forseti = Forseti
+admin-status-build-forseti = Fluxion
 admin-status-build-kratos = Kratos
 admin-status-build-hydra = Hydra
 admin-status-build-database = 数据库
@@ -390,7 +390,7 @@ admin-config-schemas-empty = 未注册身份模式。
 
 # Audit list (audit.html)
 admin-audit-page-title = 审计
-admin-audit-subtitle = 仅可追加的事件日志。记录 Forseti 侧的管理操作、OAuth 授权、会话变更，以及通过 Webhook 送达的 Kratos 流程完成事件。保留期由运维人员配置（`[audit].audit_retention_days`）；清理是一个 CLI 子命令，并非自动执行。
+admin-audit-subtitle = 仅可追加的事件日志。记录 Fluxion 侧的管理操作、OAuth 授权、会话变更，以及通过 Webhook 送达的 Kratos 流程完成事件。保留期由运维人员配置（`[audit].audit_retention_days`）；清理是一个 CLI 子命令，并非自动执行。
 admin-audit-filter-email = 邮箱包含
 admin-audit-filter-action = 动作前缀
 admin-audit-filter-severity = 严重程度
@@ -518,7 +518,7 @@ admin-posix-new-action-cancel = 取消
 
 # Hosts list (hosts_list.html)
 admin-hosts-page-title = 主机
-admin-hosts-subtitle = 已向 Forseti 的 POSIX/NSS 解析器注册的 Linux 机器。每台主机使用注册时一次性展示的密钥进行认证。
+admin-hosts-subtitle = 已向 Fluxion 的 POSIX/NSS 解析器注册的 Linux 机器。每台主机使用注册时一次性展示的密钥进行认证。
 admin-hosts-action-enroll = 注册主机
 admin-hosts-credential-heading = 主机凭据（仅显示一次）
 admin-hosts-credential-note-prefix = 格式为
@@ -593,7 +593,7 @@ admin-trusted-issuers-error-key = 密钥必须是一个带 kid 的公开 JWK：2
 admin-trusted-issuers-error-scope = 请至少输入一个范围，以空格分隔的范围令牌，且不能是 openid、offline 或 offline_access。
 admin-trusted-issuers-error-days = 请输入 1 到 365 之间的天数。
 admin-trusted-issuers-error-duplicate = 该签发方已有此主体和密钥 ID 的条目。
-admin-trusted-issuers-error-own-issuer = 这是 Forseti 自身的签发方。它的令牌不能作为授权断言被接受。
+admin-trusted-issuers-error-own-issuer = 这是 Fluxion 自身的签发方。它的令牌不能作为授权断言被接受。
 admin-trusted-issuers-error-unavailable-title = 受信任的签发方不可用
 admin-trusted-issuers-error-unavailable-body = 无法加载或修改受信任的签发方。请稍后重试。
 admin-trusted-issuers-delete-title = 删除此受信任的签发方？
@@ -602,7 +602,7 @@ admin-trusted-issuers-delete-submit = 删除受信任的签发方
 
 # SAML SSO list (saml_list.html)
 admin-saml-page-title = SAML 单点登录
-admin-saml-subtitle = 企业 SAML 连接，每个组织一条。IdP 元数据和证书存放在 Jackson 中；Forseti 只保留锚点记录和启用开关。
+admin-saml-subtitle = 企业 SAML 连接，每个组织一条。IdP 元数据和证书存放在 Jackson 中；Fluxion 只保留锚点记录和启用开关。
 admin-saml-action-new = 新建连接
 admin-saml-grace-notice = 许可证处于宽限期。在续期之前，SAML 连接为只读。单点登录仍可正常使用。
 admin-saml-col-org = 组织
@@ -637,7 +637,7 @@ admin-saml-new-field-name = 连接名称
 admin-saml-new-name-hint = 仅供你记录；成员永远看不到。
 admin-saml-new-field-metadata-url = 元数据 URL
 admin-saml-new-metadata-url-hint = 若在下方粘贴原始 XML，请留空。
-admin-saml-new-metadata-url-https-note = Forseti 自行抓取该 URL：仅限 HTTPS 和公网主机。若 IdP 元数据是纯 HTTP 或位于内部主机，请改为在下方粘贴 XML。
+admin-saml-new-metadata-url-https-note = Fluxion 自行抓取该 URL：仅限 HTTPS 和公网主机。若 IdP 元数据是纯 HTTP 或位于内部主机，请改为在下方粘贴 XML。
 admin-saml-new-field-metadata-xml = 元数据 XML
 admin-saml-new-metadata-xml-hint = 若使用上方的元数据 URL，请留空。
 admin-saml-new-action-create = 创建连接
@@ -661,8 +661,8 @@ admin-client-field-pkce-hint-part3 = ）。此标记仅表示运维意图。
 admin-client-field-pkce-hint-native = 公共客户端（令牌端点认证方式为 none）始终需要 PKCE。此标记仅表示运维意图。
 
 # client_form.html + client_show.html - webhook hint (code: account-purged, /.well-known/webhook-jwks.json)
-admin-client-field-webhook-hint-part1 = 当用户自行删除账号时，Forseti 会向此处 POST 一个符合 RFC 8417 的安全事件令牌（RISC
-admin-client-field-webhook-hint-part2 = ）。留空即表示不接收。接收方可用 Forseti 的 JWKS 校验该 JWS，地址为
+admin-client-field-webhook-hint-part1 = 当用户自行删除账号时，Fluxion 会向此处 POST 一个符合 RFC 8417 的安全事件令牌（RISC
+admin-client-field-webhook-hint-part2 = ）。留空即表示不接收。接收方可用 Fluxion 的 JWKS 校验该 JWS，地址为
 admin-client-field-webhook-hint-part3 = 。
 
 # client_show.html - undocumented scopes desc (code: [oauth.scope_descriptions], config.toml)

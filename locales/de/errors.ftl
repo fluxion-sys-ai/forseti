@@ -77,7 +77,7 @@ error-page-oauth-title = Anmeldeanfrage fehlgeschlagen
 # Admin-Sperrseite (admin/forbidden.html), in Rust gesetzt.
 error-admin-access-denied-title = Zugriff verweigert
 error-admin-access-denied-body = Ihr Konto ist nicht berechtigt, die Admin-Werkzeuge zu verwenden.
-error-admin-access-denied-forseti-body = Ihr Konto ist nicht berechtigt, die Forseti-weiten Admin-Werkzeuge zu verwenden.
+error-admin-access-denied-forseti-body = Ihr Konto ist nicht berechtigt, die Fluxion-weiten Admin-Werkzeuge zu verwenden.
 error-admin-access-denied-org-body = Sie haben keinen Admin-Zugriff auf diese Organisation.
 
 # SAML blocked

@@ -288,7 +288,7 @@ pub async fn create(
         rerender!("Resource is required.");
     }
     if matches!(scope, AdminScope::Org { .. }) && !raw_claims.is_empty() {
-        rerender!("Only Forseti administrators can set access-token claims.");
+        rerender!("Only Fluxion administrators can set access-token claims.");
     }
     let claims = match resource_registry::parse_access_token_claims(&raw_claims) {
         Ok(c) => c,

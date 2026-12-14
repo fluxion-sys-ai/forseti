@@ -77,7 +77,7 @@ error-page-oauth-title = คำขอเข้าสู่ระบบไม่�
 # หน้าปฏิเสธการเข้าถึงของด่านผู้ดูแลระบบ (admin/forbidden.html) กำหนดใน Rust
 error-admin-access-denied-title = ปฏิเสธการเข้าถึง
 error-admin-access-denied-body = บัญชีของคุณไม่ได้รับอนุญาตให้ใช้เครื่องมือผู้ดูแลระบบ
-error-admin-access-denied-forseti-body = บัญชีของคุณไม่ได้รับอนุญาตให้ใช้เครื่องมือผู้ดูแลระบบระดับ Forseti ทั้งหมด
+error-admin-access-denied-forseti-body = บัญชีของคุณไม่ได้รับอนุญาตให้ใช้เครื่องมือผู้ดูแลระบบระดับ Fluxion ทั้งหมด
 error-admin-access-denied-org-body = คุณไม่มีสิทธิ์การเข้าถึงระดับผู้ดูแลระบบขององค์กรนั้น
 
 # SAML ถูกบล็อก
