@@ -128,7 +128,7 @@ impl AppTemplate {
             self_audience: true,
             account_deletion_url: Some("https://YOUR_DOMAIN/v1/auth/oidc/account-deletion-webhook"),
             note: Some(
-                "Formshive sends audience=<client_id> on the auth request — Forseti adds this client's ID to the audience allow-list automatically on creation.",
+                "Formshive sends audience=<client_id> on the auth request — Fluxion adds this client's ID to the audience allow-list automatically on creation.",
             ),
             logout_note: None,
             post_create_note: Some(
@@ -153,7 +153,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "KENNING_OIDC_SCOPES must include offline_access, otherwise Forseti issues no refresh token.",
+                "KENNING_OIDC_SCOPES must include offline_access, otherwise Fluxion issues no refresh token.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -197,7 +197,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Add 'groups' to the scope if you map GitLab roles from a groups claim. Forseti populates it from the user's active-org teams.",
+                "Add 'groups' to the scope if you map GitLab roles from a groups claim. Fluxion populates it from the user's active-org teams.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -298,7 +298,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Add 'groups' to the scope for OAuth role management. Forseti populates the groups claim from the user's active-org teams.",
+                "Add 'groups' to the scope for OAuth role management. Fluxion populates the groups claim from the user's active-org teams.",
             ),
             logout_note: Some(
                 "Back-channel logout is supported: the URI below is pre-filled, but you must set ENABLE_OAUTH_BACKCHANNEL_LOGOUT=true in Open WebUI. Front-channel logout isn't supported.",
@@ -398,7 +398,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "The 'groups' claim drives RBAC and is populated by Forseti from the user's active-org teams. The CLI needs a separate public client at http://localhost:8085/auth/callback.",
+                "The 'groups' claim drives RBAC and is populated by Fluxion from the user's active-org teams. The CLI needs a separate public client at http://localhost:8085/auth/callback.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -421,7 +421,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Configure Parseable with P_OIDC_ISSUER, P_OIDC_CLIENT_ID, P_OIDC_CLIENT_SECRET, and P_ORIGIN_URI; the redirect is <P_ORIGIN_URI>/api/v1/o/code. The 'groups' claim is populated by Forseti from the user's active-org team slugs; create a role in Parseable whose name matches each team slug you want to grant.",
+                "Configure Parseable with P_OIDC_ISSUER, P_OIDC_CLIENT_ID, P_OIDC_CLIENT_SECRET, and P_ORIGIN_URI; the redirect is <P_ORIGIN_URI>/api/v1/o/code. The 'groups' claim is populated by Fluxion from the user's active-org team slugs; create a role in Parseable whose name matches each team slug you want to grant.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -444,7 +444,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "offline_access is needed for the Docker/Helm CLI secret to keep working past ID-token expiry. The groups claim is populated by Forseti from the user's active-org teams.",
+                "offline_access is needed for the Docker/Helm CLI secret to keep working past ID-token expiry. The groups claim is populated by Fluxion from the user's active-org teams.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -509,7 +509,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "The redirect is Portainer's web UI base URL (no trailing slash, no callback path); it must match the Redirect URL field in Portainer's OAuth settings exactly. Portainer sends credentials in the request body (client_secret_post). 'groups' (team sync) is populated by Forseti from the user's active-org teams.",
+                "The redirect is Portainer's web UI base URL (no trailing slash, no callback path); it must match the Redirect URL field in Portainer's OAuth settings exactly. Portainer sends credentials in the request body (client_secret_post). 'groups' (team sync) is populated by Fluxion from the user's active-org teams.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -533,7 +533,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Redirect is the PVE web UI base (port 8006 by default; adjust if proxied on 443). Sources disagree on the trailing slash; if login fails with redirect_uri_mismatch, try adding one. 'groups' is populated by Forseti from the user's active-org teams for permission sync.",
+                "Redirect is the PVE web UI base (port 8006 by default; adjust if proxied on 443). Sources disagree on the trailing slash; if login fails with redirect_uri_mismatch, try adding one. 'groups' is populated by Fluxion from the user's active-org teams for permission sync.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -557,7 +557,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Replace PROVIDER_NAME with the authentication-source name you set in Gitea (Site Admin → Authentication Sources). Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Gitea requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Forseti maps it from Kratos, check the configured identity trait instead.",
+                "Replace PROVIDER_NAME with the authentication-source name you set in Gitea (Site Admin → Authentication Sources). Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Gitea requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Fluxion maps it from Kratos, check the configured identity trait instead.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -580,7 +580,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Replace PROVIDER_NAME with the authentication-source name you set in Forgejo. Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Forgejo requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Forseti maps it from Kratos, check the configured identity trait instead. Without a username, Forgejo sends them to the account-linking page instead of registering them.",
+                "Replace PROVIDER_NAME with the authentication-source name you set in Forgejo. Set OPENID_CONNECT_SCOPES = profile email in app.ini: left empty, Forgejo requests only `openid` and auto-registration never gets a username or email. The local username comes from `preferred_username`. By default, users set it under Settings → Profile. If Fluxion maps it from Kratos, check the configured identity trait instead. Without a username, Forgejo sends them to the account-linking page instead of registering them.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -649,7 +649,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Uses the third-party jellyfin-plugin-sso. Replace PROVIDER_NAME with the provider name set in the plugin (case-sensitive). The groups claim (for role mapping) is populated by Forseti from the user's active-org teams.",
+                "Uses the third-party jellyfin-plugin-sso. Replace PROVIDER_NAME with the provider name set in the plugin (case-sensitive). The groups claim (for role mapping) is populated by Fluxion from the user's active-org teams.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -1081,7 +1081,7 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "Generic OIDC requires a paid Mattermost tier (Entry/Professional/Enterprise). The free GitLab connector won't work against Forseti — it expects GitLab's API shape, not OIDC. OIDC and LDAP are mutually exclusive in Mattermost.",
+                "Generic OIDC requires a paid Mattermost tier (Entry/Professional/Enterprise). The free GitLab connector won't work against Fluxion — it expects GitLab's API shape, not OIDC. OIDC and LDAP are mutually exclusive in Mattermost.",
             ),
             logout_note: None,
             post_create_note: None,
@@ -1128,10 +1128,10 @@ impl AppTemplate {
             self_audience: false,
             account_deletion_url: None,
             note: Some(
-                "The callback is Tailscale's own and needs no editing. Forseti must be reachable from the public internet, and you must serve a WebFinger document on your email domain pointing at the issuer — see the operator guide. Free for up to three users; beyond that Tailscale gates custom OIDC behind a paid plan.",
+                "The callback is Tailscale's own and needs no editing. Fluxion must be reachable from the public internet, and you must serve a WebFinger document on your email domain pointing at the issuer — see the operator guide. Free for up to three users; beyond that Tailscale gates custom OIDC behind a paid plan.",
             ),
             logout_note: Some(
-                "Tailscale doesn't receive OIDC logout notifications, and signing out of Tailscale doesn't end the Forseti session (or the reverse). Leave the fields below blank.",
+                "Tailscale doesn't receive OIDC logout notifications, and signing out of Tailscale doesn't end the Fluxion session (or the reverse). Leave the fields below blank.",
             ),
             post_create_note: Some(
                 "Next: publish https://YOUR_EMAIL_DOMAIN/.well-known/webfinger with the issuer URL, then hand Tailscale the issuer, this client ID and the secret above.",

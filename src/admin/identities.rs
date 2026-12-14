@@ -2468,7 +2468,7 @@ mod tests {
         assert!(
             get(&state, &format!("{show}/disable"))
                 .await
-                .contains("Forseti browser sessions are revoked")
+                .contains("Fluxion browser sessions are revoked")
         );
         let page = confirm(&state, &format!("{show}/disable")).await;
         assert!(page.contains("Identity disabled."), "{page}");

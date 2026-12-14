@@ -11,8 +11,8 @@ const THEME_COOKIE: &str = "forseti_theme";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum ThemePref {
-    #[default]
     System,
+    #[default]
     Light,
     Dark,
 }
@@ -37,9 +37,9 @@ impl ThemePref {
 
     fn from_str(s: &str) -> ThemePref {
         match s {
-            "light" => ThemePref::Light,
+            "system" => ThemePref::System,
             "dark" => ThemePref::Dark,
-            _ => ThemePref::System,
+            _ => ThemePref::Light,
         }
     }
 
@@ -55,7 +55,7 @@ impl ThemePref {
     }
 }
 
-/// Read the theme cookie, defaulting to `System` when absent/unknown.
+/// Read the theme cookie, defaulting to `Light` when absent/unknown.
 pub(crate) fn read_theme_cookie(headers: &HeaderMap) -> ThemePref {
     crate::cookies::read_cookie(headers, THEME_COOKIE)
         .map(|v| ThemePref::from_str(&v))
@@ -78,7 +78,7 @@ mod tests {
         assert_eq!(ThemePref::from_str("light"), ThemePref::Light);
         assert_eq!(ThemePref::from_str("dark"), ThemePref::Dark);
         assert_eq!(ThemePref::from_str("system"), ThemePref::System);
-        assert_eq!(ThemePref::from_str("garbage"), ThemePref::System);
+        assert_eq!(ThemePref::from_str("garbage"), ThemePref::Light);
         assert_eq!(ThemePref::Dark.as_str(), "dark");
     }
 
@@ -94,8 +94,12 @@ mod tests {
         assert_eq!(read_theme_cookie(&headers_with("dark")), ThemePref::Dark);
         assert_eq!(
             read_theme_cookie(&headers_with("nonsense")),
+            ThemePref::Light
+        );
+        assert_eq!(read_theme_cookie(&HeaderMap::new()), ThemePref::Light);
+        assert_eq!(
+            read_theme_cookie(&headers_with("system")),
             ThemePref::System
         );
-        assert_eq!(read_theme_cookie(&HeaderMap::new()), ThemePref::System);
     }
 }

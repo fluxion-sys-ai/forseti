@@ -156,7 +156,11 @@ impl RequestMeta {
 /// `[brand].name`, or Forseti when it is blank.
 fn site_name(brand: &BrandConfig) -> &str {
     let name = brand.name.trim();
-    if name.is_empty() { "Forseti" } else { name }
+    if name.is_empty() {
+        crate::config::DEFAULT_BRAND_NAME
+    } else {
+        name
+    }
 }
 
 /// `[brand].support_email`, when it is set and not blank.

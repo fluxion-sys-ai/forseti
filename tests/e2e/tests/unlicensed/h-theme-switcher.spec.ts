@@ -3,9 +3,8 @@
 // The mechanism (cookie -> server-rendered <html class>, the footer control,
 // localStorage mirror, prefers-color-scheme resolution) is fully exercisable
 // on the unauthenticated /login page (card.html root includes the footer
-// control). We assert the server-rendered class / data-theme / cookie rather
-// than computed colours, since the compiled stylesheet isn't a dependency of
-// the switching mechanism.
+// control). Check the server-rendered preference and keep one visual contract
+// for the default Fluxion login palette and typography.
 import { test, expect } from '@playwright/test';
 import { registerUser } from '../../helpers/register';
 
@@ -17,14 +16,22 @@ test.describe('theme switcher', () => {
     await page.context().clearCookies();
   });
 
-  test('default follows the OS colour scheme', async ({ page }) => {
-    await page.emulateMedia({ colorScheme: 'light' });
-    await page.goto('/login');
-    await expect(page.locator('html')).not.toHaveClass(/dark/);
-
+  test('a fresh browser gets the Fluxion light palette even on a dark OS', async ({ page }) => {
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.reload();
-    await expect(page.locator('html')).toHaveClass(/dark/);
+    await page.goto('/login');
+
+    await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+    await expect(page.locator(opt('light'))).toHaveAttribute('aria-checked', 'true');
+    await expect(page.locator('body')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    const heading = page.locator('main h1');
+    await expect(heading).toHaveCSS('color', 'rgb(24, 24, 27)');
+    await expect(heading).toHaveCSS('font-family', /Geist Variable/);
+    await expect(heading).toHaveCSS('font-size', '30px');
+    await expect(heading).toHaveCSS('font-weight', '600');
+    const primary = page.locator('main .flow-button-primary').first();
+    await expect(primary).toHaveCSS('background-color', 'rgb(24, 24, 27)');
+    await primary.hover();
+    await expect(primary).toHaveCSS('background-color', 'rgb(39, 39, 42)');
   });
 
   test('explicit Dark persists and is server-rendered from the cookie', async ({ page }) => {

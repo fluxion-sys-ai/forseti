@@ -370,7 +370,7 @@ mod tests {
         let page = h.follow(&resp, &admin).await;
         assert!(
             page.body
-                .contains("uses an older format that this version of Forseti no longer accepts"),
+                .contains("uses an older format that this version of Fluxion no longer accepts"),
             "{}",
             page.body
         );

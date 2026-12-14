@@ -16,7 +16,7 @@
     var p = null;
     try { p = localStorage.getItem(KEY); } catch (e) {}
     if (p !== 'light' && p !== 'dark' && p !== 'system') {
-      p = document.documentElement.getAttribute('data-theme') || 'system';
+      p = document.documentElement.getAttribute('data-theme') || 'light';
     }
     return p;
   }
@@ -27,7 +27,7 @@
     el.classList.toggle('dark', dark);
     el.setAttribute('data-theme', p);
     var meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', dark ? '#131314' : '#fcf8fa');
+    if (meta) meta.setAttribute('content', dark ? '#09090b' : '#ffffff');
     radios().forEach(function (b) {
       var on = b.getAttribute('data-theme-value') === p;
       b.setAttribute('aria-checked', on ? 'true' : 'false');

@@ -1,4 +1,4 @@
-> **Template notice.** These are the default terms shipped with Forseti. They are a starting point, not legal advice. Replace them with terms reviewed for your jurisdiction before running in production. Operators override this file by placing `terms.en.md` (and per-locale variants such as `terms.de.md`) in the configured `[legal].dir`.
+> **Template notice.** These are the default terms shipped with Fluxion. They are a starting point, not legal advice. Replace them with terms reviewed for your jurisdiction before running in production. Operators override this file by placing `terms.en.md` (and per-locale variants such as `terms.de.md`) in the configured `[legal].dir`.
 
 # Terms and Conditions
 

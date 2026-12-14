@@ -64,7 +64,7 @@
            number of live sessions, number of linked upstream providers.
            Each row deep-links to the matching settings page. #}
       <section>
-        <h2 class="font-label-sm text-label-sm text-on-surface-variant mb-stack-md uppercase tracking-widest">
+        <h2 class="font-label-md text-label-md text-on-surface mb-stack-md">
           {{ chrome.t("dashboard-health-heading") }}
         </h2>
         <div class="bg-surface-container-lowest border border-outline-variant rounded-xl divide-y divide-outline-variant">
@@ -201,11 +201,11 @@
 
           {% if !apps.is_empty() %}
             <section>
-              <h2 class="font-label-sm text-label-sm text-on-surface-variant mb-stack-md uppercase tracking-widest">{{ chrome.t("dashboard-apps-heading") }}</h2>
+              <h2 class="font-label-md text-label-md text-on-surface mb-stack-md">{{ chrome.t("dashboard-apps-heading") }}</h2>
               <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 {% for app in apps %}
                   <a href="{{ app.url }}"
-                     class="group bg-surface-container-lowest border border-outline-variant rounded-xl p-6 flex flex-col gap-4 hover:border-primary hover:shadow-sm transition-all duration-200">
+                     class="group bg-surface-container-lowest border border-outline-variant rounded-xl p-4 flex flex-col gap-3 hover:bg-surface-container-low focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 transition-colors">
                     <div class="w-12 h-12 bg-surface-container rounded-lg flex items-center justify-center text-primary">
                       <svg xmlns="http://www.w3.org/2000/svg"
                            width="22"
@@ -230,7 +230,7 @@
           {% endif %}
 
           <section>
-            <h2 class="font-label-sm text-label-sm text-on-surface-variant mb-stack-md uppercase tracking-widest">
+            <h2 class="font-label-md text-label-md text-on-surface mb-stack-md">
               {{ chrome.t("dashboard-quick-actions-heading") }}
             </h2>
             <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
