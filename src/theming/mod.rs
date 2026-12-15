@@ -162,7 +162,11 @@ pub fn resolve(tenant: &TokenOverrides, global: &TokenOverrides) -> ResolvedThem
     let primary = pick(&tenant.primary, &global.primary, &base.primary);
     let on_primary = pick(&tenant.on_primary, &global.on_primary, &base.on_primary);
     let secondary = pick(&tenant.secondary, &global.secondary, &base.secondary);
-    let primary_dark = derive::derive_dark_variant(&primary).unwrap_or_else(|| primary.clone());
+    let primary_dark = if primary.as_str() == preset::DEFAULT_PRIMARY {
+        color::parse_color(preset::DEFAULT_PRIMARY_DARK).expect("built-in dark primary is valid")
+    } else {
+        derive::derive_dark_variant(&primary).unwrap_or_else(|| primary.clone())
+    };
     let secondary_dark =
         derive::derive_dark_variant(&secondary).unwrap_or_else(|| secondary.clone());
     let on_primary_dark = derive::derive_on_color(&primary_dark);
@@ -178,8 +182,13 @@ pub fn resolve(tenant: &TokenOverrides, global: &TokenOverrides) -> ResolvedThem
 
 impl ResolvedTheme {
     pub fn css_root(&self) -> String {
+        let hover = if self.primary.as_str() == preset::DEFAULT_PRIMARY {
+            "--brand-primary-hover:#27272a;"
+        } else {
+            ""
+        };
         format!(
-            "--brand-primary:{};--brand-on-primary:{};--brand-secondary:{};",
+            "--brand-primary:{};--brand-on-primary:{};--brand-secondary:{};{hover}",
             self.primary.as_str(),
             self.on_primary.as_str(),
             self.secondary.as_str()

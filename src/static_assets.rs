@@ -38,6 +38,17 @@ fn etag_of(bytes: &[u8]) -> String {
     format!("\"{}\"", hex::encode(Sha256::digest(bytes)))
 }
 
+/// Keep new templates from loading a cached stylesheet for the previous build.
+pub(crate) fn stylesheet_url() -> &'static str {
+    static URL: LazyLock<String> = LazyLock::new(|| {
+        ETAGS.get(FsPath::new("styles.css")).map_or_else(
+            || "/static/styles.css".to_string(),
+            |etag| format!("/static/styles.css?v={}", etag.trim_matches('"')),
+        )
+    });
+    &URL
+}
+
 pub(crate) fn router() -> Router<AppState> {
     Router::new().route("/static/{*path}", get(serve))
 }
@@ -108,6 +119,16 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::NOT_MODIFIED, "{path}");
             assert_eq!(resp.headers()[header::ETAG], want.as_str(), "{path}");
         }
+    }
+
+    #[tokio::test]
+    async fn stylesheet_url_uses_the_served_asset_digest() {
+        let response = get("styles.css", None).await;
+        let etag = response.headers()[header::ETAG].to_str().unwrap();
+        assert_eq!(
+            stylesheet_url(),
+            format!("/static/styles.css?v={}", etag.trim_matches('"'))
+        );
     }
 
     #[tokio::test]

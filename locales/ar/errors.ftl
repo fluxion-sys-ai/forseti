@@ -77,7 +77,7 @@ error-page-oauth-title = تعذّر إكمال طلب تسجيل الدخول
 # صفحة منع الوصول إلى بوابة الإدارة (admin/forbidden.html)، مضبوطة في Rust.
 error-admin-access-denied-title = تم رفض الوصول
 error-admin-access-denied-body = حسابك غير مُصرَّح له باستخدام أدوات الإدارة.
-error-admin-access-denied-forseti-body = حسابك غير مُصرَّح له باستخدام أدوات الإدارة على مستوى Forseti.
+error-admin-access-denied-forseti-body = حسابك غير مُصرَّح له باستخدام أدوات الإدارة على مستوى Fluxion.
 error-admin-access-denied-org-body = ليس لديك وصول إداري إلى تلك المؤسسة.
 
 # حظر SAML

@@ -56,7 +56,7 @@ admin-identity-action-remove-password = Удалить пароль
 dialog-remove-password-failed-title = Не удалось удалить пароль
 dialog-remove-password-body-native = Будет удалён пароль личности. Все сеансы браузера личности завершаются, а пользователь получает письмо об изменении. Если пароль был единственным способом входа, пользователь задаёт новый через восстановление аккаунта.
 dialog-remove-password-body-kratos = Будет удалён пароль личности. Все сеансы браузера личности завершаются. Kratos отклоняет удаление, если пароль является единственным способом входа; сеансы завершаются в любом случае.
-dialog-identity-disable-body = Личность больше не сможет войти. Её вход через OAuth, разрешения приложений и сеансы браузера Forseti отзываются. Повторное включение ничего из этого не восстанавливает.
+dialog-identity-disable-body = Личность больше не сможет войти. Её вход через OAuth, разрешения приложений и сеансы браузера Fluxion отзываются. Повторное включение ничего из этого не восстанавливает.
 admin-identity-section-traits = Атрибуты
 admin-identity-section-addresses = Подтверждаемые адреса
 admin-identity-addresses-empty = У этой личности нет подтверждаемых адресов.
@@ -153,7 +153,7 @@ admin-client-field-redirect-uris = URI перенаправления
 admin-client-field-redirect-uris-hint = По одному на строку (или через запятую).
 admin-client-field-post-logout-uris = URI перенаправления после выхода
 admin-client-section-logout-fanout = Рассылка выхода OIDC
-admin-client-section-logout-fanout-desc = Когда пользователь завершает сеанс через Forseti, сервер авторизации уведомляет клиентов по этим URI, чтобы каждое приложение очистило свой локальный сеанс. Оставьте пустым, чтобы исключить этого клиента из рассылки.
+admin-client-section-logout-fanout-desc = Когда пользователь завершает сеанс через Fluxion, сервер авторизации уведомляет клиентов по этим URI, чтобы каждое приложение очистило свой локальный сеанс. Оставьте пустым, чтобы исключить этого клиента из рассылки.
 admin-client-field-backchannel-uri = URI выхода по обратному каналу
 admin-client-field-backchannel-uri-hint = Сервер авторизации отправляет сюда POST с подписанным токеном выхода (сервер-серверу). Обычно имеет смысл только для веб-приложений с серверным рендерингом и BFF.
 admin-client-field-backchannel-sid-prefix = Требовать
@@ -264,7 +264,7 @@ admin-resources-action-enable = Включить
 admin-resources-action-disable = Отключить
 admin-resources-action-recheck = Проверить снова
 admin-resources-action-delete = Удалить
-admin-resources-corroboration-note = Подтверждение носит информационный характер: Forseti запрашивает документ метаданных RFC 9728 ресурса и проверяет, что в нём указаны этот ресурс и этот издатель. Оно никогда не блокирует регистрацию или согласие.
+admin-resources-corroboration-note = Подтверждение носит информационный характер: Fluxion запрашивает документ метаданных RFC 9728 ресурса и проверяет, что в нём указаны этот ресурс и этот издатель. Оно никогда не блокирует регистрацию или согласие.
 
 # Resource registry new (resource_new.html)
 admin-resources-new-page-title = Зарегистрировать ресурс
@@ -289,7 +289,7 @@ admin-resources-self-service-field-claim-hint = Один из claims токен�
 admin-resources-self-service-field-issuer = URL издателя
 admin-resources-self-service-field-issuer-hint = Точно так, как он указан в discovery-документе издателя, символ в символ, с завершающим слэшем или без. У Forgejo его нет.
 admin-resources-self-service-field-client-id = ID клиента
-admin-resources-self-service-field-client-id-hint = Публичный OAuth-клиент у издателя с PKCE и URI перенаправления /settings/resource-claims/callback на этом Forseti.
+admin-resources-self-service-field-client-id-hint = Публичный OAuth-клиент у издателя с PKCE и URI перенаправления /settings/resource-claims/callback на этом Fluxion.
 admin-resources-self-service-field-template = Шаблон значения
 admin-resources-self-service-field-template-hint = Буквы, цифры, '_', '.', ':' и '-', ровно один {"{sub}"} (subject у издателя) и не более одного {"{uuid}"} (вводит пользователь). Forgejo: u:{"{sub}"}:{"{uuid}"}
 admin-resources-self-service-field-id-token-alg = Алгоритм ID token
@@ -334,7 +334,7 @@ admin-status-courier-never = никогда
 admin-status-section-audit = Аудит
 admin-status-audit-write-failures = Ошибки записи аудита (с момента запуска)
 admin-status-audit-write-failures-note-prefix = Строки можно восстановить из структурированных
-admin-status-audit-write-failures-note-suffix = строк stderr, выводимых Forseti в момент сбоя.
+admin-status-audit-write-failures-note-suffix = строк stderr, выводимых Fluxion в момент сбоя.
 admin-status-audit-webhook-rejected = Веб-хук аудита отклонён (с момента запуска)
 admin-status-audit-webhook-rejected-note-prefix = Некорректные полезные нагрузки или неизвестные действия, вероятно, несоответствие хука/конфигурации Kratos. Проверьте
 admin-status-audit-webhook-rejected-note-suffix = предупреждающие журналы.
@@ -348,7 +348,7 @@ admin-status-license-oss-prefix = Развёртывание уровня OSS.
 admin-status-license-oss-link = Активируйте лицензию
 admin-status-license-oss-suffix = чтобы открыть премиум-возможности.
 admin-status-section-build = Версии сборки
-admin-status-build-forseti = Forseti
+admin-status-build-forseti = Fluxion
 admin-status-build-kratos = Kratos
 admin-status-build-hydra = Hydra
 admin-status-build-database = База данных
@@ -393,7 +393,7 @@ admin-config-schemas-empty = Схемы личностей не зарегист
 
 # Список аудита (audit.html)
 admin-audit-page-title = Аудит
-admin-audit-subtitle = Журнал событий только для добавления. Записывает действия администратора на стороне Forseti, предоставления OAuth, изменения сеансов и завершения потоков Kratos, доставленные через веб-хук. Срок хранения настраивается оператором (`[audit].audit_retention_days`); очистка — это подкоманда CLI, а не автоматический процесс.
+admin-audit-subtitle = Журнал событий только для добавления. Записывает действия администратора на стороне Fluxion, предоставления OAuth, изменения сеансов и завершения потоков Kratos, доставленные через веб-хук. Срок хранения настраивается оператором (`[audit].audit_retention_days`); очистка — это подкоманда CLI, а не автоматический процесс.
 admin-audit-filter-email = Почта содержит
 admin-audit-filter-action = Префикс действия
 admin-audit-filter-severity = Важность
@@ -521,7 +521,7 @@ admin-posix-new-action-cancel = Отмена
 
 # Список хостов (hosts_list.html)
 admin-hosts-page-title = Хосты
-admin-hosts-subtitle = Машины Linux, подключённые к POSIX/NSS-резолверу Forseti. Каждый хост аутентифицируется одноразовым секретом, который вы получаете при подключении.
+admin-hosts-subtitle = Машины Linux, подключённые к POSIX/NSS-резолверу Fluxion. Каждый хост аутентифицируется одноразовым секретом, который вы получаете при подключении.
 admin-hosts-action-enroll = Подключить хост
 admin-hosts-credential-heading = Учётные данные хоста (показаны один раз)
 admin-hosts-credential-note-prefix = Формат:
@@ -596,7 +596,7 @@ admin-trusted-issuers-error-key = Ключ должен быть одним от
 admin-trusted-issuers-error-scope = Укажите хотя бы одну область: токены области через пробел, кроме openid, offline и offline_access.
 admin-trusted-issuers-error-days = Введите число дней от 1 до 365.
 admin-trusted-issuers-error-duplicate = У этого издателя уже есть запись для этого субъекта и ID ключа.
-admin-trusted-issuers-error-own-issuer = Это собственный издатель Forseti. Его токены нельзя принимать как утверждения гранта.
+admin-trusted-issuers-error-own-issuer = Это собственный издатель Fluxion. Его токены нельзя принимать как утверждения гранта.
 admin-trusted-issuers-error-unavailable-title = Доверенные издатели недоступны
 admin-trusted-issuers-error-unavailable-body = Не удалось загрузить или изменить доверенных издателей. Повторите попытку чуть позже.
 admin-trusted-issuers-delete-title = Удалить этого доверенного издателя?
@@ -605,7 +605,7 @@ admin-trusted-issuers-delete-submit = Удалить доверенного из
 
 # Список SAML SSO (saml_list.html)
 admin-saml-page-title = SAML SSO
-admin-saml-subtitle = Корпоративные подключения SAML, по одному на организацию. Метаданные IdP и сертификаты хранятся в Jackson; Forseti хранит опорную строку и переключатель включения.
+admin-saml-subtitle = Корпоративные подключения SAML, по одному на организацию. Метаданные IdP и сертификаты хранятся в Jackson; Fluxion хранит опорную строку и переключатель включения.
 admin-saml-action-new = Новое подключение
 admin-saml-grace-notice = Лицензия в льготном периоде. Подключения SAML доступны только для чтения, пока лицензия не будет продлена. Входы через SSO продолжают работать.
 admin-saml-col-org = Организация
@@ -640,7 +640,7 @@ admin-saml-new-field-name = Имя подключения
 admin-saml-new-name-hint = Только для ваших записей; участники этого никогда не видят.
 admin-saml-new-field-metadata-url = URL метаданных
 admin-saml-new-metadata-url-hint = Оставьте пустым при вставке необработанного XML ниже.
-admin-saml-new-metadata-url-https-note = Forseti сам загружает метаданные по URL: только HTTPS и только публичный хост. Для метаданных IdP по обычному HTTP или с внутреннего хоста вставьте XML ниже.
+admin-saml-new-metadata-url-https-note = Fluxion сам загружает метаданные по URL: только HTTPS и только публичный хост. Для метаданных IdP по обычному HTTP или с внутреннего хоста вставьте XML ниже.
 admin-saml-new-field-metadata-xml = XML метаданных
 admin-saml-new-metadata-xml-hint = Оставьте пустым при использовании URL метаданных выше.
 admin-saml-new-action-create = Создать подключение
@@ -664,8 +664,8 @@ admin-client-field-pkce-hint-part3 = ). Этот флаг отражает на�
 admin-client-field-pkce-hint-native = Публичным клиентам (метод аутентификации none на эндпоинте токенов) PKCE нужен всегда. Этот флаг отражает намерение оператора.
 
 # client_form.html + client_show.html - подсказка по веб-хуку (code: account-purged, /.well-known/webhook-jwks.json)
-admin-client-field-webhook-hint-part1 = Когда пользователь сам удаляет аккаунт, Forseti отправляет сюда POST с токеном события безопасности RFC 8417 (RISC
-admin-client-field-webhook-hint-part2 = ). Оставьте пустым, чтобы отказаться. Получатели проверяют JWS по JWKS Forseti на
+admin-client-field-webhook-hint-part1 = Когда пользователь сам удаляет аккаунт, Fluxion отправляет сюда POST с токеном события безопасности RFC 8417 (RISC
+admin-client-field-webhook-hint-part2 = ). Оставьте пустым, чтобы отказаться. Получатели проверяют JWS по JWKS Fluxion на
 admin-client-field-webhook-hint-part3 = .
 
 # client_show.html - описание недокументированных областей доступа (code: [oauth.scope_descriptions], config.toml)

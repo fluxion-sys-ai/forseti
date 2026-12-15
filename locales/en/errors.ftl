@@ -77,7 +77,7 @@ error-page-oauth-title = Sign-in request failed
 # Admin gate forbidden page (admin/forbidden.html), set in Rust.
 error-admin-access-denied-title = Access denied
 error-admin-access-denied-body = Your account isn't authorised to use the admin tools.
-error-admin-access-denied-forseti-body = Your account isn't authorised to use the Forseti-wide admin tools.
+error-admin-access-denied-forseti-body = Your account isn't authorised to use the Fluxion-wide admin tools.
 error-admin-access-denied-org-body = You don't have admin access to that organization.
 
 # SAML blocked

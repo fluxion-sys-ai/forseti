@@ -463,7 +463,7 @@ pub async fn update(
         return render_admin_error(
             &state,
             "Client must stay confidential",
-            "This is the OAuth client Forseti drives Linux PAM device auth as. Forseti redeems \
+            "This is the OAuth client Fluxion uses for Linux PAM device auth. Fluxion redeems \
              its device codes on every enrolled host's behalf, so a token endpoint that needs no \
              credential would let anyone who obtained one of those codes complete a login. Pick \
              client_secret_basic or client_secret_post.",

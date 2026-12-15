@@ -1,10 +1,9 @@
 //! Public, themed legal pages: `/privacy`, `/terms`, `/imprint`.
 //!
 //! Instance-level (the operator is the GDPR data controller), not per-org.
-//! Each doc is markdown: shipped English defaults embedded at compile time,
-//! overridable per-locale by the operator via files in `[legal].dir` named
-//! `{doc}.{locale}.md` (e.g. `privacy.de.md`). Resolution falls back
-//! locale -> `en` file -> embedded default.
+//! Terms and privacy redirect to Fluxion’s official policies unless the operator
+//! opts into local legal pages via `[legal].dir`. Local Markdown resolves by
+//! locale, then English, then the embedded template. `/imprint` is always local.
 //!
 //! Rendering uses comrak with `unsafe_ = false` (its default), so raw HTML in
 //! the operator's markdown is dropped rather than emitted. This app ships no
@@ -17,7 +16,7 @@ use std::sync::OnceLock;
 use askama::Template;
 use axum::Router;
 use axum::extract::State;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::get;
 
 use crate::config::ProxyConfig;
@@ -48,6 +47,14 @@ impl LegalDoc {
             LegalDoc::Privacy => "privacy",
             LegalDoc::Terms => "terms",
             LegalDoc::Imprint => "imprint",
+        }
+    }
+
+    fn canonical_url(self) -> Option<&'static str> {
+        match self {
+            LegalDoc::Privacy => Some("https://llm.fluxion-sys.ai/privacy"),
+            LegalDoc::Terms => Some("https://llm.fluxion-sys.ai/terms"),
+            LegalDoc::Imprint => None,
         }
     }
 
@@ -142,6 +149,11 @@ struct LegalTemplate {
 }
 
 async fn render_doc(state: &AppState, chrome: PageChrome, doc: LegalDoc) -> Response {
+    if state.cfg.legal.dir.is_none()
+        && let Some(url) = doc.canonical_url()
+    {
+        return Redirect::temporary(url).into_response();
+    }
     let title = chrome.t(doc.title_key());
     let body_html = body_html(state, doc, chrome.locale.language.as_str()).await;
     render(&LegalTemplate {
@@ -267,7 +279,7 @@ mod tests {
         assert!(html.contains("class=\"legal-content"));
         assert!(html.contains("href=\"/privacy\""));
         assert!(html.contains("href=\"/terms\""));
-        assert!(html.contains("href=\"/imprint\""));
+        assert!(!html.contains("href=\"/imprint\""));
     }
 
     // Minimal temp-dir helper: the crate carries no tempdir dev-dep, and this

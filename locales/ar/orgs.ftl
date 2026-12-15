@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = التبديل إلى داخلي
 orgs-confirm-switch-external = التبديل إلى خارجي؟ هذا يفعّل صفحة التسجيل العام ويقصر دليل الأعضاء على المسؤولين فقط.
 orgs-confirm-switch-internal = التبديل إلى داخلي؟ هذا يعطّل صفحة التسجيل العام. يحتفظ الأعضاء الحاليون بعضويتهم.
 orgs-danger-heading = منطقة الخطر
-orgs-danger-delete-body = حذف نهائي لهذه المؤسسة. يرفض Forseti ذلك إذا كانت أي عملاء OAuth2 لا يزالون مرتبطين.
+orgs-danger-delete-body = حذف نهائي لهذه المؤسسة. يرفض Fluxion ذلك إذا كانت أي عملاء OAuth2 لا يزالون مرتبطين.
 orgs-danger-delete-action = حذف المؤسسة
 orgs-confirm-delete-org = هل تريد حذف { $name }؟ لا يمكن التراجع عن هذا.
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = حفظ السياسة
 
 # صفحة الهوية البصرية (branding.html)
 orgs-branding-page-heading = الهوية البصرية
-orgs-branding-subtitle-prefix = تجاوز الهوية البصرية الافتراضية لـ Forseti بشعار هذه المؤسسة وبريد الدعم الخاص بها. يعود إلى
+orgs-branding-subtitle-prefix = تجاوز الهوية البصرية الافتراضية لـ Fluxion بشعار هذه المؤسسة وبريد الدعم الخاص بها. يعود إلى
 orgs-branding-subtitle-infix = في
 orgs-branding-subtitle-suffix = عند عدم التعيين.
 orgs-branding-field-logo-url = رابط الشعار

@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = Switch to internal
 orgs-confirm-switch-external = Switch to external? This enables the public sign-up page and restricts the member directory to administrators only.
 orgs-confirm-switch-internal = Switch to internal? This disables the public sign-up page. Existing members keep their membership.
 orgs-danger-heading = Danger zone
-orgs-danger-delete-body = Hard-delete this organization. Forseti refuses if any OAuth2 clients are still associated.
+orgs-danger-delete-body = Hard-delete this organization. Fluxion refuses if any OAuth2 clients are still associated.
 orgs-danger-delete-action = Delete organization
 orgs-confirm-delete-org = Delete { $name }? This cannot be undone.
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = Save policy
 
 # Branding page (branding.html)
 orgs-branding-page-heading = Branding
-orgs-branding-subtitle-prefix = Override Forseti's default brand with this organization's logo and support email. Falls back to
+orgs-branding-subtitle-prefix = Override Fluxion's default brand with this organization's logo and support email. Falls back to
 orgs-branding-subtitle-infix = in
 orgs-branding-subtitle-suffix = when unset.
 orgs-branding-field-logo-url = Logo URL

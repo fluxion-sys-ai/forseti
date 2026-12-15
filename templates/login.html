@@ -2,6 +2,7 @@
 
 {% block title %}{{ chrome.t("auth-login-page-title") }} &middot; {{ chrome.brand.name }}{% endblock %}
 
+{% block card_icon %}{% endblock %}
 {% block card_title %}{{ chrome.t("auth-login-card-title") }}{% endblock %}
 {% block card_subtitle %}{% match continue_to_app %}{% when Some with (app) %}{{ chrome.tv1("auth-continue-to-app", "app", app) }}{% when None %}{{ chrome.tv1("auth-login-card-subtitle", "brand", &chrome.brand.name) }}{% endmatch %}{% endblock %}
 
@@ -95,13 +96,13 @@
 
       {# Credential form: identifier (from `default`) + password fields + submit. #}
       {% if !form.groups.password.is_empty() || form.has_visible_default %}
-        <div class="flex flex-col gap-stack-md">
+        <div class="flex flex-col gap-4">
           {# Visible default-group inputs (typically `identifier`). #}
           {% for node in form.groups.default %}
             {% if node.input_type != "hidden" %}
-              <div class="flex flex-col gap-stack-sm">
+              <div class="flex flex-col gap-2">
                 <label for="{{ node.name }}"
-                       class="font-label-md text-label-md text-on-surface">
+                       class="text-sm leading-none font-medium text-on-surface">
                   {% match node.label %}{% when Some with (l) %}{{ l }}{% when None %}{{ node.name }}{% endmatch %}
               </label>
               {% include "partials/flow_node.html" %}
@@ -115,18 +116,20 @@
         {% endfor %}
         {# Password method nodes. #}
         {% for node in form.groups.password %}
-          {% if node.input_type == "submit" || node.input_type == "hidden" %}
+          {% if node.input_type == "submit" %}
+            <div class="mt-2">{% include "partials/flow_node.html" %}</div>
+          {% else if node.input_type == "hidden" %}
             {% include "partials/flow_node.html" %}
           {% else %}
-            <div class="flex flex-col gap-stack-sm">
+            <div class="flex flex-col gap-2">
               {% if node.input_type == "password" %}
                 <div class="flex justify-between items-center">
                   <label for="{{ node.name }}"
-                         class="font-label-md text-label-md text-on-surface">
+                         class="text-sm leading-none font-medium text-on-surface">
                     {% match node.label %}{% when Some with (l) %}{{ l }}{% when None %}{{ node.name }}{% endmatch %}
                 </label>
                 <a href="/recovery{{ form.return_to_qs }}"
-                   class="font-label-sm text-label-sm text-on-secondary-container hover:text-primary transition-colors underline">{{ chrome.t("auth-login-forgot-password") }}</a>
+                   class="text-sm font-medium text-on-surface-variant hover:text-primary transition-colors">{{ chrome.t("auth-login-forgot-password") }}</a>
               </div>
             {% else %}
               <label for="{{ node.name }}"

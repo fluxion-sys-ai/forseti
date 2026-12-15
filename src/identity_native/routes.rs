@@ -6441,7 +6441,7 @@ mod tests {
         let show = format!("/admin/identities/{target}");
 
         let confirm = body(app.get(&format!("{show}/disable"), &cookie).await).await;
-        assert!(confirm.contains("Forseti browser sessions are revoked"));
+        assert!(confirm.contains("Fluxion browser sessions are revoked"));
         let done = app
             .post(
                 &format!("{show}/disable"),

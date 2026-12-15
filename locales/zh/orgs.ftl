@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = 切换到内部
 orgs-confirm-switch-external = 切换到外部模式？这将启用公开注册页面，并将成员名录限制为仅管理员可见。
 orgs-confirm-switch-internal = 切换到内部模式？这将关闭公开注册页面。现有成员保留其成员身份。
 orgs-danger-heading = 危险操作
-orgs-danger-delete-body = 彻底删除此组织。若仍有关联的 OAuth2 客户端，Forseti 将拒绝删除。
+orgs-danger-delete-body = 彻底删除此组织。若仍有关联的 OAuth2 客户端，Fluxion 将拒绝删除。
 orgs-danger-delete-action = 删除组织
 orgs-confirm-delete-org = 删除 { $name }？此操作无法撤销。
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = 保存策略
 
 # Branding page (branding.html)
 orgs-branding-page-heading = 品牌
-orgs-branding-subtitle-prefix = 用此组织的标志和支持邮箱覆盖 Forseti 的默认品牌。未设置时回退到
+orgs-branding-subtitle-prefix = 用此组织的标志和支持邮箱覆盖 Fluxion 的默认品牌。未设置时回退到
 orgs-branding-subtitle-infix = 于
 orgs-branding-subtitle-suffix = 中的设置。
 orgs-branding-field-logo-url = 标志 URL

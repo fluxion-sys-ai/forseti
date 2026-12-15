@@ -1,4 +1,4 @@
-> **Template notice.** This is the default privacy policy shipped with Forseti. It is a starting point, not legal advice. Replace it with a policy reviewed for your jurisdiction and data-processing reality before running in production. Operators override it by placing `privacy.en.md` (and per-locale variants such as `privacy.de.md`) in the configured `[legal].dir`.
+> **Template notice.** This is the default privacy policy shipped with Fluxion. It is a starting point, not legal advice. Replace it with a policy reviewed for your jurisdiction and data-processing reality before running in production. Operators override it by placing `privacy.en.md` (and per-locale variants such as `privacy.de.md`) in the configured `[legal].dir`.
 
 # Privacy Policy
 
@@ -8,7 +8,7 @@ This page explains what personal data this service collects, why, and the rights
 
 ## Who is responsible
 
-The operator of this Forseti instance controls the data described here. Contact details are listed on the imprint page and in the operator's own policy.
+The operator of this Fluxion instance controls the data described here. Contact details are listed on the imprint page and in the operator's own policy.
 
 ## What we collect
 

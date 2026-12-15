@@ -56,7 +56,7 @@ admin-identity-action-remove-password = Remover palavra-passe
 dialog-remove-password-failed-title = Falha ao remover a palavra-passe
 dialog-remove-password-body-native = Esta ação remove a palavra-passe da identidade. Todas as sessões de navegador da identidade são terminadas e o utilizador recebe um e-mail sobre a alteração. Se a palavra-passe era o único método de início de sessão, o utilizador define uma nova através da recuperação da conta.
 dialog-remove-password-body-kratos = Esta ação remove a palavra-passe da identidade. Todas as sessões de navegador da identidade são terminadas. O Kratos recusa quando a palavra-passe é o único método de início de sessão; as sessões são terminadas em qualquer caso.
-dialog-identity-disable-body = A identidade deixará de poder iniciar sessão. O seu início de sessão OAuth, as autorizações de aplicações e as sessões de navegador do Forseti são revogados. Reativá-la não restaura nenhum deles.
+dialog-identity-disable-body = A identidade deixará de poder iniciar sessão. O seu início de sessão OAuth, as autorizações de aplicações e as sessões de navegador do Fluxion são revogados. Reativá-la não restaura nenhum deles.
 admin-identity-section-traits = Traits
 admin-identity-section-addresses = Endereços verificáveis
 admin-identity-addresses-empty = Nenhum endereço verificável nesta identidade.
@@ -153,7 +153,7 @@ admin-client-field-redirect-uris = URIs de redirecionamento
 admin-client-field-redirect-uris-hint = Um por linha (ou separados por vírgulas).
 admin-client-field-post-logout-uris = URIs de redirecionamento pós-logout
 admin-client-section-logout-fanout = Distribuição de logout OIDC
-admin-client-section-logout-fanout-desc = Quando o utilizador encerra a sua sessão através do Forseti, o servidor de autorização notifica os clientes nestes URIs para que cada aplicação possa limpar a sua sessão local. Deixe em branco para excluir este cliente da distribuição.
+admin-client-section-logout-fanout-desc = Quando o utilizador encerra a sua sessão através do Fluxion, o servidor de autorização notifica os clientes nestes URIs para que cada aplicação possa limpar a sua sessão local. Deixe em branco para excluir este cliente da distribuição.
 admin-client-field-backchannel-uri = URI de logout back-channel
 admin-client-field-backchannel-uri-hint = O servidor de autorização faz POST de um token de logout assinado aqui (servidor para servidor). Normalmente só faz sentido para aplicações web renderizadas no servidor e BFFs.
 admin-client-field-backchannel-sid-prefix = Exigir a claim
@@ -264,7 +264,7 @@ admin-resources-action-enable = Habilitar
 admin-resources-action-disable = Desabilitar
 admin-resources-action-recheck = Verificar novamente
 admin-resources-action-delete = Excluir
-admin-resources-corroboration-note = A corroboração é apenas informativa: o Forseti busca o documento de metadados RFC 9728 do recurso e verifica se ele nomeia este recurso e este emissor. Ela nunca bloqueia o registro nem o consentimento.
+admin-resources-corroboration-note = A corroboração é apenas informativa: o Fluxion busca o documento de metadados RFC 9728 do recurso e verifica se ele nomeia este recurso e este emissor. Ela nunca bloqueia o registro nem o consentimento.
 
 # Resource registry new (resource_new.html)
 admin-resources-new-page-title = Registrar recurso
@@ -289,7 +289,7 @@ admin-resources-self-service-field-claim-hint = Um dos claims do token de acesso
 admin-resources-self-service-field-issuer = URL do emissor
 admin-resources-self-service-field-issuer-hint = Exatamente como o documento de descoberta do emissor o indica, caractere por caractere, com ou sem barra final. O do Forgejo não tem.
 admin-resources-self-service-field-client-id = ID de cliente
-admin-resources-self-service-field-client-id-hint = Um cliente OAuth público no emissor, com PKCE e o URI de redirecionamento /settings/resource-claims/callback deste Forseti.
+admin-resources-self-service-field-client-id-hint = Um cliente OAuth público no emissor, com PKCE e o URI de redirecionamento /settings/resource-claims/callback deste Fluxion.
 admin-resources-self-service-field-template = Modelo de valor
 admin-resources-self-service-field-template-hint = Letras, dígitos, '_', '.', ':' e '-', com exatamente um {"{sub}"} (o sujeito no emissor) e no máximo um {"{uuid}"} (introduzido pelo utilizador). Forgejo: u:{"{sub}"}:{"{uuid}"}
 admin-resources-self-service-field-id-token-alg = Algoritmo do ID token
@@ -332,7 +332,7 @@ admin-status-courier-never = nunca
 admin-status-section-audit = Auditoria
 admin-status-audit-write-failures = Falhas de escrita de auditoria (desde o arranque)
 admin-status-audit-write-failures-note-prefix = As linhas são recuperáveis a partir das linhas estruturadas
-admin-status-audit-write-failures-note-suffix = de stderr emitidas pelo Forseti no momento da falha.
+admin-status-audit-write-failures-note-suffix = de stderr emitidas pelo Fluxion no momento da falha.
 admin-status-audit-webhook-rejected = Webhooks de auditoria rejeitados (desde o arranque)
 admin-status-audit-webhook-rejected-note-prefix = Payloads malformados ou ações desconhecidas, provavelmente uma incompatibilidade de hook/config do Kratos. Verifique os
 admin-status-audit-webhook-rejected-note-suffix = logs de aviso.
@@ -346,7 +346,7 @@ admin-status-license-oss-prefix = Implementação de nível OSS.
 admin-status-license-oss-link = Ative uma licença
 admin-status-license-oss-suffix = para desbloquear funcionalidades premium.
 admin-status-section-build = Versões de build
-admin-status-build-forseti = Forseti
+admin-status-build-forseti = Fluxion
 admin-status-build-kratos = Kratos
 admin-status-build-hydra = Hydra
 admin-status-build-database = Base de dados
@@ -391,7 +391,7 @@ admin-config-schemas-empty = Nenhum esquema de identidade registado.
 
 # Lista de auditoria (audit.html)
 admin-audit-page-title = Auditoria
-admin-audit-subtitle = Registo de eventos só de anexação. Regista ações de administração do lado do Forseti, concessões OAuth, alterações de sessão e conclusões de fluxos do Kratos entregues via webhook. A retenção é configurada pelo operador (`[audit].audit_retention_days`); a limpeza é um subcomando da CLI, não é automática.
+admin-audit-subtitle = Registo de eventos só de anexação. Regista ações de administração do lado do Fluxion, concessões OAuth, alterações de sessão e conclusões de fluxos do Kratos entregues via webhook. A retenção é configurada pelo operador (`[audit].audit_retention_days`); a limpeza é um subcomando da CLI, não é automática.
 admin-audit-filter-email = O e-mail contém
 admin-audit-filter-action = Prefixo da ação
 admin-audit-filter-severity = Gravidade
@@ -519,7 +519,7 @@ admin-posix-new-action-cancel = Cancelar
 
 # Lista de hosts (hosts_list.html)
 admin-hosts-page-title = Hosts
-admin-hosts-subtitle = Máquinas Linux inscritas no resolvedor POSIX/NSS do Forseti. Cada host autentica-se com um segredo de uso único que revela na inscrição.
+admin-hosts-subtitle = Máquinas Linux inscritas no resolvedor POSIX/NSS do Fluxion. Cada host autentica-se com um segredo de uso único que revela na inscrição.
 admin-hosts-action-enroll = Inscrever host
 admin-hosts-credential-heading = Credencial do host (mostrada uma vez)
 admin-hosts-credential-note-prefix = O formato é
@@ -594,7 +594,7 @@ admin-trusted-issuers-error-key = A chave tem de ser um único JWK público com 
 admin-trusted-issuers-error-scope = Introduza pelo menos um escopo, como tokens de escopo separados por espaços, exceto openid, offline e offline_access.
 admin-trusted-issuers-error-days = Introduza um número de dias de 1 a 365.
 admin-trusted-issuers-error-duplicate = Este emissor já tem uma linha para este sujeito e este ID de chave.
-admin-trusted-issuers-error-own-issuer = Este é o próprio emissor do Forseti. Os seus tokens não podem ser aceites como asserções de concessão.
+admin-trusted-issuers-error-own-issuer = Este é o próprio emissor do Fluxion. Os seus tokens não podem ser aceites como asserções de concessão.
 admin-trusted-issuers-error-unavailable-title = Emissores confiáveis indisponíveis
 admin-trusted-issuers-error-unavailable-body = Não foi possível carregar ou alterar os emissores confiáveis. Tente novamente daqui a pouco.
 admin-trusted-issuers-delete-title = Eliminar este emissor confiável?
@@ -603,7 +603,7 @@ admin-trusted-issuers-delete-submit = Eliminar emissor confiável
 
 # Lista de SSO SAML (saml_list.html)
 admin-saml-page-title = SSO SAML
-admin-saml-subtitle = Ligações SAML empresariais, uma por organização. Os metadados e certificados do IdP residem no Jackson; o Forseti mantém a linha âncora e o interruptor de ativação.
+admin-saml-subtitle = Ligações SAML empresariais, uma por organização. Os metadados e certificados do IdP residem no Jackson; o Fluxion mantém a linha âncora e o interruptor de ativação.
 admin-saml-action-new = Nova ligação
 admin-saml-grace-notice = Licença em período de tolerância. As ligações SAML são só de leitura até a licença ser renovada. Os inícios de sessão por SSO continuam a funcionar.
 admin-saml-col-org = Organização
@@ -638,7 +638,7 @@ admin-saml-new-field-name = Nome da ligação
 admin-saml-new-name-hint = Apenas para os seus registos; os membros nunca veem isto.
 admin-saml-new-field-metadata-url = URL de metadados
 admin-saml-new-metadata-url-hint = Deixe em branco ao colar o XML em bruto abaixo.
-admin-saml-new-metadata-url-https-note = O Forseti vai buscar o URL diretamente: apenas HTTPS e apenas hosts públicos. Para metadados de IdP em HTTP simples ou internos, cole antes o XML abaixo.
+admin-saml-new-metadata-url-https-note = O Fluxion vai buscar o URL diretamente: apenas HTTPS e apenas hosts públicos. Para metadados de IdP em HTTP simples ou internos, cole antes o XML abaixo.
 admin-saml-new-field-metadata-xml = XML de metadados
 admin-saml-new-metadata-xml-hint = Deixe em branco ao utilizar um URL de metadados acima.
 admin-saml-new-action-create = Criar ligação
@@ -662,8 +662,8 @@ admin-client-field-pkce-hint-part3 = ). Este indicador serve para a intenção d
 admin-client-field-pkce-hint-native = Os clientes públicos (método de autenticação none no endpoint de token) precisam sempre de PKCE. Este indicador serve para a intenção do operador.
 
 # client_form.html + client_show.html - dica de webhook (código: account-purged, /.well-known/webhook-jwks.json)
-admin-client-field-webhook-hint-part1 = Quando um utilizador se auto-elimina, o Forseti faz POST de um Security Event Token da RFC 8417 (RISC
-admin-client-field-webhook-hint-part2 = ) aqui. Deixe em branco para não participar. Os recetores verificam o JWS contra o JWKS do Forseti em
+admin-client-field-webhook-hint-part1 = Quando um utilizador se auto-elimina, o Fluxion faz POST de um Security Event Token da RFC 8417 (RISC
+admin-client-field-webhook-hint-part2 = ) aqui. Deixe em branco para não participar. Os recetores verificam o JWS contra o JWKS do Fluxion em
 admin-client-field-webhook-hint-part3 = .
 
 # client_show.html - descrição dos âmbitos não documentados (código: [oauth.scope_descriptions], config.toml)

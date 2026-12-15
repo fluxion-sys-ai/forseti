@@ -51,7 +51,7 @@ orgs-access-mode-action-switch-internal = Переключить на внутр
 orgs-confirm-switch-external = Переключить на внешний режим? Это включит страницу публичной регистрации и ограничит каталог участников только администраторами.
 orgs-confirm-switch-internal = Переключить на внутренний режим? Это отключит страницу публичной регистрации. Существующие участники сохранят своё членство.
 orgs-danger-heading = Опасная зона
-orgs-danger-delete-body = Полностью удалить эту организацию. Forseti откажет, если с ней ещё связаны какие-либо клиенты OAuth2.
+orgs-danger-delete-body = Полностью удалить эту организацию. Fluxion откажет, если с ней ещё связаны какие-либо клиенты OAuth2.
 orgs-danger-delete-action = Удалить организацию
 orgs-confirm-delete-org = Удалить { $name }? Это действие нельзя отменить.
 
@@ -144,7 +144,7 @@ orgs-domains-policy-save = Сохранить политику
 
 # Страница брендинга (branding.html)
 orgs-branding-page-heading = Брендинг
-orgs-branding-subtitle-prefix = Переопределите стандартный бренд Forseti логотипом и адресом поддержки этой организации. Откатывается к
+orgs-branding-subtitle-prefix = Переопределите стандартный бренд Fluxion логотипом и адресом поддержки этой организации. Откатывается к
 orgs-branding-subtitle-infix = в
 orgs-branding-subtitle-suffix = если не задано.
 orgs-branding-field-logo-url = URL логотипа
