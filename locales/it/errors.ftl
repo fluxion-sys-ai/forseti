@@ -78,7 +78,7 @@ error-page-request-expired-body = Questa richiesta di accesso è scaduta. Torna 
 # Pagina di accesso negato dell'admin gate (admin/forbidden.html), impostata in Rust.
 error-admin-access-denied-title = Accesso negato
 error-admin-access-denied-body = Il tuo account non è autorizzato a usare gli strumenti di amministrazione.
-error-admin-access-denied-forseti-body = Il tuo account non è autorizzato a usare gli strumenti di amministrazione a livello di Forseti.
+error-admin-access-denied-forseti-body = Il tuo account non è autorizzato a usare gli strumenti di amministrazione a livello di Fluxion.
 error-admin-access-denied-org-body = Non hai accesso amministrativo a questa organizzazione.
 
 # SAML bloccato

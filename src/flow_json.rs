@@ -93,13 +93,22 @@ fn request_return_to(flow: &Value) -> String {
         .unwrap_or_default()
 }
 
+/// True when `url` is a Kratos/Native recovery flow URL (checking path only,
+/// never query parameters).
+pub(crate) fn is_recovery_url(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .is_some_and(|u| u.path().contains("/self-service/recovery"))
+        || url.starts_with("/self-service/recovery")
+}
+
 /// True when Kratos's `recovery.after.password` hook issued this settings flow.
 fn is_recovery_handoff(flow: &Value) -> bool {
     let url = flow
         .get("request_url")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    if url.contains("/self-service/recovery") {
+    if is_recovery_url(url) {
         return true;
     }
     if let Some(ctx) = flow.get("internal_context")
@@ -927,6 +936,13 @@ mod tests {
     fn recovery_handoff_from_request_url_or_internal_context() {
         let by_url = json!({"request_url": "http://kratos/self-service/recovery?flow=r"});
         assert!(project(&by_url).recovery_handoff);
+        let relative = json!({"request_url": "/self-service/recovery?flow=r"});
+        assert!(project(&relative).recovery_handoff);
+        // Query parameters containing `/self-service/recovery` must NOT spoof a recovery hand-off.
+        let spoofed = json!({
+            "request_url": "http://kratos/self-service/settings/browser?return_to=http://evil.test/self-service/recovery"
+        });
+        assert!(!project(&spoofed).recovery_handoff);
         for key in ["recovery_link_token", "RecoveryFlow", "recovery_flow"] {
             let by_ctx = json!({"internal_context": { key: "x" }});
             assert!(project(&by_ctx).recovery_handoff, "{key}");

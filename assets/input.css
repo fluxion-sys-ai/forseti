@@ -1,12 +1,12 @@
 /*
  * Tailwind v4 entry. Design tokens declared in @theme map to the
- * Forseti design system (see design/.../DESIGN.md).
+ * compact Fluxion design for the existing Forseti templates.
  *
  * Brand-configurable values are exposed as CSS variables under :root
  * so a deployment can override them at runtime without recompiling CSS.
  */
 
-@import "tailwindcss";
+@import "tailwindcss" source(none);
 
 @layer base {
   button:not(:disabled),
@@ -27,62 +27,27 @@
   }
 }
 
-/* Tailwind v4 auto-detects sources from the working directory, but we
- * pin the template glob explicitly so the CLI scans the right tree
- * regardless of where it's invoked from. */
+/* Only shipped templates generate utilities; do not scan the built CSS,
+ * scratch artifacts, or local agent state. */
 @source "../templates/**/*.html";
 
-/* Self-hosted web fonts. Files live under static/fonts/ (woff2 subsets
- * pulled from Bunny Fonts); base.html preloads the latin-400/700 Geist
- * faces so first paint already has them — no third-party round-trip, no
- * font swap flash. latin + latin-ext only; other scripts fall to system-ui. */
+/* Self-host the same Geist Variable latin and latin-ext subsets as llm-web.
+ * The browser uses the platform and CJK fallbacks for other scripts. */
 @font-face {
-  font-family: "Geist";
+  font-family: "Geist Variable";
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("/static/fonts/geist-latin-400-normal.woff2") format("woff2");
+  src: url("/static/fonts/geist-latin-wght-normal.woff2") format("woff2");
   unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
 }
 @font-face {
-  font-family: "Geist";
+  font-family: "Geist Variable";
   font-style: normal;
-  font-weight: 400;
+  font-weight: 100 900;
   font-display: swap;
-  src: url("/static/fonts/geist-latin-ext-400-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/static/fonts/geist-latin-600-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("/static/fonts/geist-latin-ext-600-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("/static/fonts/geist-latin-700-normal.woff2") format("woff2");
-  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
-}
-@font-face {
-  font-family: "Geist";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("/static/fonts/geist-latin-ext-700-normal.woff2") format("woff2");
-  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+  src: url("/static/fonts/geist-latin-ext-wght-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CD-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
 }
 @font-face {
   font-family: "JetBrains Mono";
@@ -102,33 +67,31 @@
 }
 
 @theme {
-  /* --- Colors (mapped from DESIGN.md) ------------------------------------ */
-  --color-background: #fcf8fa;
-  --color-on-background: #1b1b1d;
-  --color-surface: #fcf8fa;
-  --color-surface-dim: #dcd9db;
-  --color-surface-bright: #fcf8fa;
+  --color-background: #ffffff;
+  --color-on-background: #18181b;
+  --color-surface: #ffffff;
+  --color-surface-dim: #e4e4e7;
+  --color-surface-bright: #ffffff;
   --color-surface-container-lowest: #ffffff;
-  --color-surface-container-low: #f6f3f4;
-  --color-surface-container: #f0edef;
-  --color-surface-container-high: #eae7e9;
-  --color-surface-container-highest: #e4e2e3;
-  --color-surface-variant: #e4e2e3;
+  --color-surface-container-low: #fafafa;
+  --color-surface-container: #f4f4f5;
+  --color-surface-container-high: #eeeeef;
+  --color-surface-container-highest: #e4e4e7;
+  --color-surface-variant: #f4f4f5;
   --color-surface-tint: #565e71;
-  --color-on-surface: #1b1b1d;
-  --color-on-surface-variant: #45474c;
+  --color-on-surface: #18181b;
+  --color-on-surface-variant: #71717a;
   --color-inverse-surface: #303032;
   --color-inverse-on-surface: #f3f0f1;
-  --color-outline: #76777d;
-  --color-outline-variant: #c6c6cd;
+  --color-outline: #71717a;
+  --color-outline-variant: #e4e4e7;
+  --color-input: #d4d4d8;
+  --color-focus: #4f46e5;
 
   /* Brand colors (overridable via :root CSS variables at runtime) */
-  --color-primary: var(--brand-primary, #000000);
-  --color-on-primary: var(--brand-on-primary, #ffffff);
-  /* Primary-button hover. Light keeps the existing on-surface tone; dark
-     darkens (overridden in html.dark) so the near-white primary still shows a
-     visible hover step. Replaces scattered `hover:bg-on-surface`. */
-  --color-primary-hover: #1b1b1d;
+  --color-primary: var(--brand-primary);
+  --color-on-primary: var(--brand-on-primary);
+  --color-primary-hover: var(--brand-primary-hover, color-mix(in oklch, var(--color-primary) 91%, #000 9%));
   --color-primary-container: #141b2c;
   --color-on-primary-container: #7c8498;
   --color-inverse-primary: #bfc6dc;
@@ -137,10 +100,10 @@
   --color-on-primary-fixed: #141b2c;
   --color-on-primary-fixed-variant: #3f4759;
 
-  --color-secondary: var(--brand-secondary, #555f73);
+  --color-secondary: var(--brand-secondary);
   --color-on-secondary: #ffffff;
-  --color-secondary-container: #d6e0f8;
-  --color-on-secondary-container: #596377;
+  --color-secondary-container: var(--color-surface-container);
+  --color-on-secondary-container: var(--color-on-surface);
   --color-secondary-fixed: #d9e3fb;
   --color-secondary-fixed-dim: #bdc7de;
   --color-on-secondary-fixed: #111c2d;
@@ -166,16 +129,17 @@
   --color-on-warning-container: #664d03;
 
   /* --- Fonts ------------------------------------------------------------- */
-  --font-display-lg: "Geist", system-ui, sans-serif;
-  --font-headline-lg: "Geist", system-ui, sans-serif;
-  --font-headline-lg-mobile: "Geist", system-ui, sans-serif;
-  --font-headline-md: "Geist", system-ui, sans-serif;
-  --font-body-lg: "Geist", system-ui, sans-serif;
-  --font-body-md: "Geist", system-ui, sans-serif;
-  --font-body-sm: "Geist", system-ui, sans-serif;
-  --font-label-md: "Geist", system-ui, sans-serif;
-  --font-label-sm: "Geist", system-ui, sans-serif;
-  --font-code-md: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "Geist Variable", "Geist", -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --font-display-lg: var(--font-sans);
+  --font-headline-lg: var(--font-sans);
+  --font-headline-lg-mobile: var(--font-sans);
+  --font-headline-md: var(--font-sans);
+  --font-body-lg: var(--font-sans);
+  --font-body-md: var(--font-sans);
+  --font-body-sm: var(--font-sans);
+  --font-label-md: var(--font-sans);
+  --font-label-sm: var(--font-sans);
+  --font-code-md: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
   /* --- Type scale -------------------------------------------------------- */
   --text-display-lg: 48px;
@@ -183,17 +147,17 @@
   --text-display-lg--letter-spacing: -0.02em;
   --text-display-lg--font-weight: 700;
 
-  --text-headline-lg: 32px;
-  --text-headline-lg--line-height: 40px;
-  --text-headline-lg--letter-spacing: -0.01em;
-  --text-headline-lg--font-weight: 600;
+  --text-headline-lg: 26px;
+  --text-headline-lg--line-height: 34px;
+  --text-headline-lg--letter-spacing: -0.025em;
+  --text-headline-lg--font-weight: 700;
 
-  --text-headline-lg-mobile: 24px;
-  --text-headline-lg-mobile--line-height: 32px;
+  --text-headline-lg-mobile: 22px;
+  --text-headline-lg-mobile--line-height: 30px;
   --text-headline-lg-mobile--font-weight: 600;
 
-  --text-headline-md: 24px;
-  --text-headline-md--line-height: 32px;
+  --text-headline-md: 18px;
+  --text-headline-md--line-height: 26px;
   --text-headline-md--font-weight: 600;
 
   --text-body-lg: 18px;
@@ -214,7 +178,7 @@
 
   --text-label-sm: 12px;
   --text-label-sm--line-height: 18px;
-  --text-label-sm--letter-spacing: 0.05em;
+  --text-label-sm--letter-spacing: 0.015em;
   --text-label-sm--font-weight: 600;
 
   --text-code-md: 14px;
@@ -223,15 +187,15 @@
 
   /* --- Spacing tokens ---------------------------------------------------- */
   --spacing-base: 8px;
-  --spacing-container-max: 1280px;
-  --spacing-gutter: 24px;
+  --spacing-container-max: 1440px;
+  --spacing-gutter: 16px;
   --spacing-margin-mobile: 16px;
-  --spacing-margin-desktop: 32px;
-  --spacing-stack-xs: 8px;
+  --spacing-margin-desktop: 24px;
+  --spacing-stack-xs: 6px;
   --spacing-stack-sm: 4px;
-  --spacing-stack-md: 12px;
-  --spacing-stack-lg: 24px;
-  --spacing-stack-xl: 40px;
+  --spacing-stack-md: 10px;
+  --spacing-stack-lg: 20px;
+  --spacing-stack-xl: 32px;
 
   /* --- Radii ------------------------------------------------------------- */
   --radius-sm: 0.125rem;
@@ -245,9 +209,9 @@
 /* Brand-configurable runtime variables. Templates emit overrides under
  * :root in the document <head>; defaults declared here. */
 :root {
-  --brand-primary: #000000;
-  --brand-on-primary: #ffffff;
-  --brand-secondary: #555f73;
+  --brand-primary: #18181b;
+  --brand-on-primary: #fafafa;
+  --brand-secondary: #4f46e5;
 }
 
 /* Make the `dark:` variant follow the .dark class rather than the OS, so an
@@ -260,43 +224,37 @@
 html.dark {
   color-scheme: dark;
 
-  /* Elevation ramp — ASCENDING in lightness so chrome that uses
-     surface-container-lowest (auth card, header) lifts ABOVE the page, mirroring
-     light mode. This intentionally inverts canonical MD3 (-lowest darker) to
-     match how the templates USE the tokens. Lift = border + tone, not shadow. */
-  --color-background: #131314;
-  --color-on-background: #e4e2e3;
-  --color-surface: #131314;
-  --color-surface-dim: #0e0e0f;
-  --color-surface-bright: #3a3a3c;
-  --color-surface-container-lowest: #1c1c1e;
-  --color-surface-container-low: #232325;
-  --color-surface-container: #27272a;
-  --color-surface-container-high: #323234;
-  --color-surface-container-highest: #3d3d3f;
-  --color-surface-variant: #45474c;
-  --color-on-surface: #e4e2e3;
-  --color-on-surface-variant: #c6c6cd;
-  --color-inverse-surface: #e4e2e3;
-  --color-inverse-on-surface: #303032;
-  --color-outline: #90909a;
-  --color-outline-variant: #45474c;
+  --color-background: #09090b;
+  --color-on-background: #e4e4e7;
+  --color-surface: #09090b;
+  --color-surface-dim: #09090b;
+  --color-surface-bright: #252529;
+  --color-surface-container-lowest: #101013;
+  --color-surface-container-low: #141417;
+  --color-surface-container: #19191d;
+  --color-surface-container-high: #222226;
+  --color-surface-container-highest: #303036;
+  --color-surface-variant: #19191d;
+  --color-on-surface: #e4e4e7;
+  --color-on-surface-variant: #a1a1aa;
+  --color-inverse-surface: #e4e4e7;
+  --color-inverse-on-surface: #18181b;
+  --color-outline: #a1a1aa;
+  --color-outline-variant: #27272a;
+  --color-input: #3f3f46;
+  --color-focus: #a5b4fc;
 
-  /* Brand — default black-on-white is invisible on dark, so flip to a
-     high-contrast near-white with dark text, and darken the hover. Branded
-     deployments should set a tone-mapped --brand-primary at html.dark scope. */
-  --brand-primary: #e6e1e5;
-  --brand-on-primary: #1b1b1d;
-  --brand-secondary: #bdc7de;
-  --color-primary-hover: #cfcad0;
+  --brand-primary: #fafafa;
+  --brand-on-primary: #09090b;
+  --brand-secondary: #a5b4fc;
+  --color-primary-hover: color-mix(in oklch, var(--color-primary) 92%, #999 8%);
   --color-primary-container: #3f4759;
   --color-on-primary-container: #dbe2f9;
 
   /* Secondary / tertiary */
-  --color-secondary: #bdc7de;
-  --color-on-secondary: #283041;
-  --color-secondary-container: #3e4759;
-  --color-on-secondary-container: #d9e3fb;
+  --color-on-secondary: #09090b;
+  --color-secondary-container: var(--color-surface-container);
+  --color-on-secondary-container: var(--color-on-surface);
   --color-tertiary: #dcc3a0;
   --color-on-tertiary: #3e2d12;
   --color-tertiary-container: #564429;
@@ -314,7 +272,108 @@ html.dark {
 
   /* Tailwind ring offset defaults to white — paint it the page color in dark
      so focus rings don't show a white halo gap. */
-  --tw-ring-offset-color: #131314;
+  --tw-ring-offset-color: var(--color-background);
+}
+
+@layer components {
+  .workspace-nav > a,
+  .workspace-nav > details > summary,
+  .section-nav a {
+    display: flex;
+    align-items: center;
+    min-block-size: 2.25rem;
+    padding-inline: 0.625rem;
+    border-radius: var(--radius-lg);
+  }
+
+  .section-nav a { color: var(--color-on-surface-variant); }
+
+  .workspace-nav > a:hover,
+  .workspace-nav > details > summary:hover,
+  .section-nav a:hover {
+    background: var(--color-surface-container);
+  }
+
+  .section-nav a[aria-current="page"] {
+    background: var(--color-secondary-container);
+    color: var(--color-on-surface);
+    font-weight: 600;
+  }
+
+  .section-nav a[aria-current="page"].section-nav-danger {
+    background: var(--color-error-container);
+    color: var(--color-on-error-container);
+  }
+
+  .flow-button,
+  .flow-field {
+    min-block-size: 2.25rem;
+    width: 100%;
+    padding: 0.25rem 0.75rem;
+    border: 1px solid var(--color-input);
+    border-radius: var(--radius-lg);
+    background: var(--color-surface-container-lowest);
+    color: var(--color-on-surface);
+    transition: background-color 150ms, border-color 150ms;
+  }
+
+  .flow-button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    text-align: center;
+    font-size: var(--text-label-md);
+    font-weight: 500;
+    line-height: var(--text-label-md--line-height);
+  }
+
+  .flow-button:hover:not(:disabled) {
+    background: var(--color-surface-container);
+  }
+
+  .flow-button-primary {
+    border-color: transparent;
+    background: var(--color-primary);
+    color: var(--color-on-primary);
+  }
+
+  .flow-button-primary:hover:not(:disabled) {
+    background: var(--color-primary-hover);
+  }
+
+  .flow-field::placeholder {
+    color: var(--color-outline);
+  }
+
+  .flow-button:disabled,
+  .flow-field:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+
+  :is(.workspace-nav, .section-nav) a:focus-visible,
+  .workspace-nav summary:focus-visible,
+  :is(.flow-button, .flow-field):focus-visible {
+    outline: 2px solid var(--color-focus);
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    :is(.flow-button, .flow-field) { transition: none; }
+  }
+
+  @media (min-width: 48rem) {
+    .flow-field { font-size: var(--text-body-sm); line-height: var(--text-body-sm--line-height); }
+  }
+}
+
+/* Preserve the child templates' active-section signal, but replace the underline. */
+.workspace-nav > a.border-primary {
+  border-block-end-width: 0;
+  background: var(--color-secondary-container);
+  color: var(--color-on-surface);
+  font-weight: 600;
 }
 
 /* Operator-authored legal pages (privacy/terms/imprint). Tailwind's preflight

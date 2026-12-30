@@ -15,6 +15,7 @@ use crate::rate_limit::{self, KeyedQuota, MAX_KEYS};
 const HOUR: Duration = Duration::from_secs(3600);
 const RESOURCE_CLAIM_START_WINDOW: Duration = Duration::from_secs(600);
 const RESOURCE_CLAIM_STARTS: usize = 10;
+const ORG_MEMBER_ADDS_PER_HOUR: usize = 60;
 
 pub(crate) struct AppLimits {
     /// Claim emails per address, on top of the route's per-IP limit, which can't bound one address.
@@ -22,6 +23,8 @@ pub(crate) struct AppLimits {
     pub(crate) invite_recipient: KeyedQuota,
     /// Invites per org id, and invites plus domain mails per sender's identity id.
     pub(crate) invite_org: KeyedQuota,
+    /// Direct member-add lookups per actor identity id (bounds account-enumeration probing).
+    pub(crate) org_member_add: KeyedQuota,
     /// Authorization requests per IP naming a CIMD `client_id` not seen before, rejected, or
     /// evicting another requester's live `localhost` literal.
     pub(crate) cimd_ip: CimdIpLimit,
@@ -49,6 +52,7 @@ impl AppLimits {
                 MAX_KEYS,
             ),
             invite_org: KeyedQuota::bounded(HOUR, cfg.orgs.invites_per_org_per_hour, MAX_KEYS),
+            org_member_add: KeyedQuota::bounded(HOUR, ORG_MEMBER_ADDS_PER_HOUR, MAX_KEYS),
             cimd_ip: CimdIpLimit::new(&cfg.oauth.cimd),
             cimd_global: CimdGlobalLimit::from_config(&cfg.oauth.cimd),
             cimd_loopback: LoopbackAges::from_config(&cfg.oauth.cimd),

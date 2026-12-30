@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use crate::audit::{self, AuditCtx, AuditEvent, action, target_kind};
 use crate::audit_metadata;
 use crate::csrf::{CsrfForm, NoPayload};
-use crate::extractors::{Csrf, RequireSession, gate_orgs_feature_or_upsell};
+use crate::extractors::{Csrf, RequireSettingsSession, gate_orgs_feature_or_upsell};
 use crate::orgs::{self, Org, domains};
 use crate::page_chrome::{PageChrome, ThemedChrome};
 use crate::render::render;
@@ -84,7 +84,7 @@ pub(super) async fn domains(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -163,7 +163,7 @@ pub(super) struct AddDomainForm {
 pub(super) async fn domains_add(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<AddDomainForm>,
@@ -291,7 +291,7 @@ pub(super) struct PolicyForm {
 pub(super) async fn domains_set_policy(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<PolicyForm>,
@@ -340,7 +340,7 @@ pub(super) struct DomainTarget {
 pub(super) async fn domains_verify(
     State(state): State<AppState>,
     Path(DomainTarget { slug, domain }): Path<DomainTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     _: CsrfForm<NoPayload>,
@@ -416,7 +416,7 @@ pub(super) struct ConfirmEmailForm {
 pub(super) async fn domains_confirm_email(
     State(state): State<AppState>,
     Path(DomainTarget { slug, domain }): Path<DomainTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<ConfirmEmailForm>,
@@ -457,7 +457,7 @@ pub(super) async fn domains_confirm_email(
 pub(super) async fn domains_remove(
     State(state): State<AppState>,
     Path(DomainTarget { slug, domain }): Path<DomainTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     _: CsrfForm<NoPayload>,

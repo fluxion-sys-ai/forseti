@@ -24,7 +24,7 @@ cookie_secret = "6369206e61746976652074657374206b6579206e6f742061207365637265742
 extra_form_action = ["http://host.containers.internal:8092"]
 
 [brand]
-name          = "Forseti CI"
+name          = "Fluxion"
 support_email = "support@example.com"
 
 [oauth]

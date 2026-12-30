@@ -75,7 +75,7 @@ pub(crate) async fn settings_linked_providers(
         &headers,
         &query,
         SettingsSection::LinkedProviders,
-        &sess,
+        &sess.session,
         &locale,
     )
     .await
@@ -300,41 +300,6 @@ pub(crate) fn linked_provider_ids(identity: &Identity) -> BTreeSet<String> {
     set
 }
 
-/// True when a credential method carries real enrolment data, not just the
-/// identifier reservation Kratos seeds for an OIDC-created identity (whose
-/// password/webauthn/code entries exist with empty `config`).
-pub(crate) fn credential_enrolled(
-    method: &str,
-    cred: &crate::backend::identity::Credential,
-) -> bool {
-    let config = cred.config.as_ref();
-    let non_empty_str = |key: &str| {
-        config
-            .and_then(|c| c.get(key))
-            .and_then(|v| v.as_str())
-            .map(|s| !s.is_empty())
-            .unwrap_or(false)
-    };
-    let non_empty_arr = |key: &str| {
-        config
-            .and_then(|c| c.get(key))
-            .and_then(|v| v.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false)
-    };
-    match method {
-        // An imported password has no hash until Kratos's migration hook accepts it at a sign-in.
-        "password" => {
-            non_empty_str("hashed_password")
-                || config.is_some_and(|c| c["use_password_migration_hook"] == true)
-        }
-        "webauthn" | "passkey" => non_empty_arr("credentials"),
-        "lookup_secret" => non_empty_arr("recovery_codes"),
-        "totp" => non_empty_str("totp_url"),
-        _ => false,
-    }
-}
-
 /// True when OIDC is the identity's only real sign-in method: the backend's
 /// answer when it gives one, else at least one OIDC provider is linked and no
 /// other credential is actually enrolled.
@@ -348,9 +313,9 @@ pub(crate) fn sole_credential(identity: &Identity) -> bool {
     let Some(creds) = identity.credentials.as_ref() else {
         return false;
     };
-    !creds
-        .iter()
-        .any(|(method, cred)| method != "oidc" && credential_enrolled(method, cred))
+    !creds.iter().any(|(method, cred)| {
+        method != "oidc" && crate::backend::identity::credential_enrolled(method, cred)
+    })
 }
 
 #[cfg(test)]

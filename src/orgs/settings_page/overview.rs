@@ -11,7 +11,7 @@ use crate::audit::{self, AuditCtx, AuditEvent, action, target_kind};
 use crate::audit_metadata;
 use crate::backend::IdentityBackend;
 use crate::csrf::CsrfForm;
-use crate::extractors::{Csrf, RequireSession};
+use crate::extractors::{Csrf, RequireSettingsSession};
 use crate::orgs::{self, Org, Role};
 use crate::page_chrome::{PageChrome, ThemedChrome};
 use crate::render::render;
@@ -68,7 +68,7 @@ pub(super) async fn overview(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -105,7 +105,7 @@ pub(super) async fn overview_info(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -247,7 +247,7 @@ pub(super) struct OverviewForm {
 pub(super) async fn overview_save(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
@@ -347,7 +347,7 @@ fn access_mode_change_action(from: orgs::AccessMode, to: orgs::AccessMode) -> Op
 pub(super) async fn access_mode_save(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<AccessModeForm>,

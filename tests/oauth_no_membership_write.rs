@@ -4,7 +4,7 @@
 
 #[test]
 fn oauth_modules_never_write_membership() {
-    for rel in ["src/oauth/login.rs", "src/oauth/consent.rs"] {
+    for rel in ["src/oauth/login.rs", "src/oauth/consent/mod.rs"] {
         let path = format!("{}/{}", env!("CARGO_MANIFEST_DIR"), rel);
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"));
         assert!(

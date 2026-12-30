@@ -1,5 +1,6 @@
 //! Advisory startup check; compare declarations, not requiredness or any user's actual values.
 use super::{KratosBackend, kratos};
+use crate::backend::identity::{resolve_local_ref, schema_has_composition_keywords};
 use crate::config::OAuthConfig;
 use serde_json::Value;
 
@@ -47,52 +48,14 @@ fn declaration(root: &Value, path: &str) -> Declaration {
     let mut node = root;
     for key in path.split('.') {
         // Bound chains of local JSON Pointer refs, including cyclic or unresolved schemas.
-        let mut refs = 0;
-        if !std::ptr::eq(node, root) && node.get("$id").is_some() {
+        let Some(resolved) = resolve_local_ref(root, node) else {
             return Declaration::Unknown;
-        }
-        while let Some(reference) = node.get("$ref") {
-            refs += 1;
-            let Some(pointer) = reference
-                .as_str()
-                .and_then(|s| s.strip_prefix('#'))
-                .filter(|p| p.starts_with('/') && !p.contains('%'))
-            else {
-                return Declaration::Unknown;
-            };
-            if refs > 32 {
-                return Declaration::Unknown;
-            }
-            // A pointer may jump into a nested resource without visiting its ancestors
-            // in the trait walk. Never resolve subsequent fragments against the outer root.
-            let mut prefix = pointer;
-            while let Some((parent, _)) = prefix.rsplit_once('/') {
-                if root.pointer(prefix).is_some_and(|n| n.get("$id").is_some()) {
-                    return Declaration::Unknown;
-                }
-                prefix = parent;
-            }
-            let Some(target) = root.pointer(pointer) else {
-                return Declaration::Unknown;
-            };
-            node = target;
-        }
+        };
+        node = resolved;
         if let Some(child) = node.get("properties").and_then(|p| p.get(key)) {
             node = child;
         } else if !node.is_object()
-            || [
-                "oneOf",
-                "anyOf",
-                "allOf",
-                "if",
-                "patternProperties",
-                "$dynamicRef",
-                "$recursiveRef",
-                "dependencies",
-                "dependentSchemas",
-            ]
-            .iter()
-            .any(|k| node.get(k).is_some())
+            || schema_has_composition_keywords(node)
             || node
                 .get("additionalProperties")
                 .is_some_and(Value::is_object)

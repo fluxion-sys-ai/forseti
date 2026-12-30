@@ -41,6 +41,8 @@
 <section class="mb-stack-lg">
   <h2 class="font-label-sm text-label-sm text-on-surface-variant mb-stack-md uppercase tracking-widest">{{ chrome.t("admin-identity-section-actions") }}</h2>
   <div class="flex flex-wrap gap-stack-sm">
+    <a href="/admin/identities/{{ row.id }}/edit"
+       class="bg-primary text-on-primary font-label-md text-label-md font-bold rounded-lg px-4 py-2 hover:opacity-90 transition-opacity">{{ chrome.t("admin-identity-action-edit") }}</a>
     <form method="POST"
           action="/admin/identities/{{ row.id }}/recovery"
           class="inline">

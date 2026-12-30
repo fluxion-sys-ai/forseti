@@ -1,0 +1,197 @@
+{% extends "admin/admin_shell.html" %}
+
+{% block admin_title %}
+  {% if is_edit %}
+    {{ chrome.t("admin-identity-edit-page-title") }}
+  {% else %}
+    {{ chrome.t("admin-identity-new-page-title") }}
+  {% endif %}
+{% endblock %}
+
+{% block admin_content %}
+  <div class="max-w-2xl">
+    <h1 class="font-headline-lg text-headline-lg text-on-surface mb-stack-sm">
+      {% if is_edit %}
+        {{ chrome.t("admin-identity-edit-heading") }}
+      {% else %}
+        {{ chrome.t("admin-identity-new-heading") }}
+      {% endif %}
+    </h1>
+    <p class="font-body-md text-body-md text-on-surface-variant mb-stack-lg">
+      {% if is_edit %}
+        {{ chrome.t("admin-identity-edit-subtitle") }}
+      {% else %}
+        {{ chrome.t("admin-identity-new-subtitle") }}
+      {% endif %}
+    </p>
+
+    {% if !error_message.is_empty() %}
+      <div class="bg-error-container border border-error rounded-lg p-3 mb-stack-md">
+        <p class="font-body-sm text-body-sm text-on-error-container">{{ error_message }}</p>
+      </div>
+    {% endif %}
+
+    <form method="POST"
+          action="{{ action_url }}"
+          class="flex flex-col gap-stack-md">
+      <input type="hidden" name="_csrf" value="{{ chrome.csrf_token }}">
+      {% if show_kratos_fields %}
+        <input type="hidden" name="schema_id" value="{{ schema_id }}">
+        {% if schema_links.len() > 1 %}
+          <div class="flex flex-col gap-stack-xs">
+            <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-schema") }}</span>
+            <div class="flex flex-wrap gap-2">
+              {% for link in schema_links %}
+                <a href="{{ link.href }}"
+                   class="font-label-md text-label-md px-3 py-1.5 rounded-lg border transition-colors {% if link.active %}bg-primary text-on-primary border-primary font-bold{% else %}bg-surface-container-lowest text-on-surface border-outline-variant hover:bg-surface-container-high{% endif %}">{{ link.id }}</a>
+              {% endfor %}
+            </div>
+          </div>
+        {% endif %}
+      {% endif %}
+
+      <label class="flex flex-col gap-stack-xs">
+        <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-email") }} <span class="text-error">*</span></span>
+        <input type="email"
+               name="email"
+               value="{{ email }}"
+               placeholder="user@example.com"
+               required
+               class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+      </label>
+
+      <label class="flex flex-col gap-stack-xs">
+        <span class="flex items-center gap-stack-sm">
+          <input type="checkbox"
+                 name="email_verified"
+                 value="1"
+                 {% if email_verified %}checked{% endif %}
+                 class="rounded border-outline-variant">
+          <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-email-verified") }}</span>
+        </span>
+        <span class="font-label-sm text-label-sm text-on-surface-variant">{{ chrome.t("admin-identity-field-email-verified-hint") }}</span>
+      </label>
+
+      {% for field in dynamic_fields %}
+        <label class="flex flex-col gap-stack-xs">
+          <span class="font-label-md text-label-md text-on-surface">{{ field.label }}{% if field.required %} <span class="text-error">*</span>{% endif %}</span>
+          {% if !field.options.is_empty() %}
+            <select name="trait__{{ field.key }}"
+                    {% if field.required %}required{% endif %}
+                    class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+              <option value="" {% if field.value.is_empty() %}selected{% endif %}>{{ chrome.t("admin-identity-language-unset") }}</option>
+              {% for opt in field.options %}
+                <option value="{{ opt }}" {% if field.value == *opt %}selected{% endif %}>{{ opt }}</option>
+              {% endfor %}
+            </select>
+          {% else %}
+            <input type="{{ field.input_type }}"
+                   name="trait__{{ field.key }}"
+                   value="{{ field.value }}"
+                   {% if field.required %}required{% endif %}
+                   class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+          {% endif %}
+        </label>
+      {% endfor %}
+
+      {% if show_first_name || show_last_name %}
+        <div class="grid grid-cols-1 {% if show_first_name && show_last_name %}sm:grid-cols-2{% endif %} gap-stack-md">
+          {% if show_first_name %}
+            <label class="flex flex-col gap-stack-xs">
+              <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-first-name") }}{% if first_name_required %} <span class="text-error">*</span>{% endif %}</span>
+              <input type="text"
+                     name="first_name"
+                     value="{{ first_name }}"
+                     {% if first_name_required %}required{% endif %}
+                     class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+            </label>
+          {% endif %}
+
+          {% if show_last_name %}
+            <label class="flex flex-col gap-stack-xs">
+              <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-last-name") }}{% if last_name_required %} <span class="text-error">*</span>{% endif %}</span>
+              <input type="text"
+                     name="last_name"
+                     value="{{ last_name }}"
+                     {% if last_name_required %}required{% endif %}
+                     class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+            </label>
+          {% endif %}
+        </div>
+      {% endif %}
+
+      {% if show_preferred_language %}
+        <label class="flex flex-col gap-stack-xs">
+          <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-language") }}{% if preferred_language_required %} <span class="text-error">*</span>{% endif %}</span>
+          <select name="preferred_language"
+                  {% if preferred_language_required %}required{% endif %}
+                  class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+            <option value="" {% if preferred_language.is_empty() %}selected{% endif %}>{{ chrome.t("admin-identity-language-unset") }}</option>
+            {% for lang in language_options %}
+              <option value="{{ lang }}" {% if preferred_language == *lang %}selected{% endif %}>{{ lang }}</option>
+            {% endfor %}
+          </select>
+        </label>
+      {% endif %}
+
+      <label class="flex flex-col gap-stack-xs">
+        <span class="font-label-md text-label-md text-on-surface">
+          {% if is_edit %}
+            {{ chrome.t("admin-identity-field-new-password") }}
+          {% else %}
+            {{ chrome.t("admin-identity-field-initial-password") }}
+          {% endif %}
+        </span>
+        <input type="password"
+               name="password"
+               value=""
+               autocomplete="new-password"
+               class="font-body-md text-body-md bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">
+        <span class="font-label-sm text-label-sm text-on-surface-variant">
+          {% if is_edit %}
+            {{ chrome.t("admin-identity-field-new-password-hint") }}
+          {% else %}
+            {{ chrome.t("admin-identity-field-initial-password-hint") }}
+          {% endif %}
+        </span>
+      </label>
+
+      {% if show_kratos_fields %}
+        {% if collapse_extra_json %}
+          <details class="border border-outline-variant rounded-lg p-3">
+            <summary class="font-label-md text-label-md text-on-surface-variant cursor-pointer select-none">{{ chrome.t("admin-identity-field-extra-traits") }}</summary>
+            <div class="flex flex-col gap-stack-xs mt-stack-sm">
+              <textarea name="extra_traits_json"
+                        rows="5"
+                        placeholder='{"username": "alice"}'
+                        class="font-mono text-sm bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">{{ extra_traits_json }}</textarea>
+              <span class="font-label-sm text-label-sm text-on-surface-variant">{{ chrome.t("admin-identity-field-extra-traits-hint") }}</span>
+            </div>
+          </details>
+        {% else %}
+          <label class="flex flex-col gap-stack-xs">
+            <span class="font-label-md text-label-md text-on-surface">{{ chrome.t("admin-identity-field-extra-traits") }}</span>
+            <textarea name="extra_traits_json"
+                      rows="6"
+                      placeholder='{"username": "alice"}'
+                      class="font-mono text-sm bg-surface-container-lowest border border-outline-variant rounded-lg px-3 py-2">{{ extra_traits_json }}</textarea>
+            <span class="font-label-sm text-label-sm text-on-surface-variant">{{ chrome.t("admin-identity-field-extra-traits-hint") }}</span>
+          </label>
+        {% endif %}
+      {% endif %}
+
+      <div class="flex items-center gap-stack-md mt-stack-sm">
+        <button type="submit"
+                class="bg-primary text-on-primary font-label-md text-label-md font-bold px-4 py-2 rounded-lg hover:opacity-90 transition-opacity">
+          {% if is_edit %}
+            {{ chrome.t("admin-identity-action-save") }}
+          {% else %}
+            {{ chrome.t("admin-identity-action-create") }}
+          {% endif %}
+        </button>
+        <a href="{{ cancel_url }}"
+           class="font-label-md text-label-md text-on-surface-variant border border-outline-variant rounded-lg px-4 py-2 hover:bg-surface-container-high transition-colors">{{ chrome.t("admin-identity-action-cancel") }}</a>
+      </div>
+    </form>
+  </div>
+{% endblock %}

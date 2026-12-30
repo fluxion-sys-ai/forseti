@@ -147,6 +147,7 @@ fn validate(cfg: &AppConfig) -> anyhow::Result<()> {
              0 sends every settings change back to sign-in."
         );
     }
+    check_password_min_length(cfg)?;
     cfg.webhook.validate().map_err(config_error)?;
     #[cfg(feature = "identity-native")]
     check_native_identity(cfg)?;
@@ -280,6 +281,12 @@ fn spawn_background(
     // Status is otherwise only recomputed at boot / activate, so a license that booted Active never crosses into grace.
     background.push(commercial::spawn_reclassify(
         state.license.clone(),
+        shutdown.clone(),
+    ));
+
+    background.push(crate::identity::reconcile_memberships::spawn(
+        state.db.clone(),
+        state.identity.clone(),
         shutdown.clone(),
     ));
 
@@ -707,13 +714,23 @@ fn require_native_mail(cfg: &AppConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+pub(crate) fn check_password_min_length(cfg: &AppConfig) -> anyhow::Result<()> {
+    use crate::password_policy::{MAX_LENGTH, MIN_LENGTH_FLOOR};
+    if !(MIN_LENGTH_FLOOR..=MAX_LENGTH).contains(&cfg.identity.password_min_length) {
+        anyhow::bail!(
+            "config error: [identity].password_min_length must be between {MIN_LENGTH_FLOOR} and \
+             {MAX_LENGTH}."
+        );
+    }
+    Ok(())
+}
+
 /// Longest accepted `[identity].session_lifespan_hours`: one year.
 #[cfg(feature = "identity-native")]
 const MAX_SESSION_LIFESPAN_HOURS: u32 = 8760;
 
 #[cfg(feature = "identity-native")]
 pub(crate) fn check_native_identity(cfg: &AppConfig) -> anyhow::Result<()> {
-    use crate::identity_native::password::{MAX_LENGTH, MIN_LENGTH_FLOOR};
     let identity = &cfg.identity;
     if !(1..=MAX_SESSION_LIFESPAN_HOURS).contains(&identity.session_lifespan_hours) {
         anyhow::bail!(
@@ -721,12 +738,7 @@ pub(crate) fn check_native_identity(cfg: &AppConfig) -> anyhow::Result<()> {
              {MAX_SESSION_LIFESPAN_HOURS}; 0 ends every session as soon as it starts."
         );
     }
-    if !(MIN_LENGTH_FLOOR..=MAX_LENGTH).contains(&identity.password_min_length) {
-        anyhow::bail!(
-            "config error: [identity].password_min_length must be between {MIN_LENGTH_FLOOR} and \
-             {MAX_LENGTH}."
-        );
-    }
+    check_password_min_length(cfg)?;
     crate::identity_native::upstream::Upstream::from_config(
         &identity.oidc_providers,
         &cfg.self_.url,
@@ -1075,6 +1087,20 @@ mod tests {
         csp_form_action, csp_origin_source, is_example_cookie_secret, resolve_cookie_secret,
         worker_stale_threshold_secs,
     };
+
+    #[test]
+    fn password_min_length_bounds() {
+        use super::check_password_min_length;
+        use crate::config::AppConfig;
+        let ok = AppConfig::test_fixture();
+        assert_eq!(ok.identity.password_min_length, 15);
+        assert!(check_password_min_length(&ok).is_ok());
+        for (len, accepted) in [(7, false), (8, true), (256, true), (257, false)] {
+            let mut cfg = ok.clone();
+            cfg.identity.password_min_length = len;
+            assert_eq!(check_password_min_length(&cfg).is_ok(), accepted, "{len}");
+        }
+    }
 
     #[cfg(feature = "identity-native")]
     #[test]

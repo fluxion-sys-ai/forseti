@@ -46,7 +46,7 @@ settings-profile-public-label-username = Nome utente
 settings-profile-username-heading = Nome utente
 settings-profile-username-saved = Nome utente salvato.
 settings-profile-username-save = Salva nome utente
-settings-profile-local-handle-hint = Questo nome utente vale solo in Forseti. Modificarlo non cambia il nome utente condiviso con le app. Puoi cambiare il nome locale una volta ogni 30 giorni; nessun altro può usare un nome che hai lasciato libero.
+settings-profile-local-handle-hint = Questo nome utente vale solo in Fluxion. Modificarlo non cambia il nome utente condiviso con le app. Puoi cambiare il nome locale una volta ogni 30 giorni; nessun altro può usare un nome che hai lasciato libero.
 settings-profile-username-hint = Lettere, cifre, punti, trattini bassi e trattini. Le applicazioni che creano un account per te potrebbero usarlo come nome utente. Lascia il campo vuoto e nessun nome utente verrà condiviso. Puoi modificarlo solo una volta ogni 30 giorni e un nome utente che rilasci non potrà essere preso da nessun altro.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Località
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Salvali ora.
 settings-2fa-recovery-save-suffix = Conservali in un luogo sicuro. Un gestore di password funziona bene.
 settings-2fa-recovery-save-suffix-once = Non verranno mostrati di nuovo. Conservali in un luogo sicuro. Un gestore di password funziona bene.
 settings-2fa-recovery-not-offered = I codici di recupero non sono attualmente offerti dal tuo server.
+settings-2fa-recovery-after-2fa = Configura prima un'app di autenticazione o una chiave di sicurezza, poi potrai generare i codici di recupero.
 settings-2fa-webauthn-heading = Chiavi di sicurezza e passkey
 settings-2fa-webauthn-desc = Usa una chiave hardware (YubiKey, Titan) o una passkey di piattaforma (Touch ID, Windows Hello) come secondo fattore.
 settings-2fa-webauthn-remove-fallback = Rimuovi chiave di sicurezza
 settings-2fa-webauthn-not-enabled = Il supporto per le passkey non è stato attivato dal tuo amministratore.
+settings-2fa-webauthn-after-2fa = Configura prima un'app di autenticazione o una chiave di sicurezza per gestire le passkey.
 settings-2fa-back = Torna alle impostazioni
 
 # Sotto-pagina delle sessioni

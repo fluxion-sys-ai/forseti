@@ -33,7 +33,7 @@ pub(crate) struct SettingsSessionsTemplate {
 pub(crate) async fn settings_sessions(
     State(state): State<AppState>,
     headers: HeaderMap,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     banner: crate::handoff::ReferrerBanner,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
@@ -86,7 +86,7 @@ pub(crate) async fn settings_sessions_revoke(
     State(state): State<AppState>,
     axum::extract::Path(session_id): axum::extract::Path<String>,
     headers: HeaderMap,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     _: CsrfForm<crate::csrf::NoPayload>,
@@ -152,7 +152,7 @@ pub(crate) async fn settings_sessions_revoke(
 pub(crate) async fn settings_sessions_revoke_others(
     State(state): State<AppState>,
     headers: HeaderMap,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     _: CsrfForm<crate::csrf::NoPayload>,

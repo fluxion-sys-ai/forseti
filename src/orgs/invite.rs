@@ -54,7 +54,7 @@ pub(crate) fn router() -> Router<AppState> {
 
 async fn post_invite_default(
     state: State<AppState>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     locale: ReqLocale,
@@ -66,7 +66,7 @@ async fn post_invite_default(
 async fn post_invite_named(
     state: State<AppState>,
     Path(slug): Path<String>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     locale: ReqLocale,
@@ -84,7 +84,7 @@ struct InviteForm {
 async fn post_invite(
     State(state): State<AppState>,
     slug: Option<String>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     ReqLocale(locale): ReqLocale,
@@ -101,7 +101,7 @@ async fn post_invite(
 async fn post_invite_for(
     state: AppState,
     csrf_token: String,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     locale: crate::locale::LanguageIdentifier,
     org_id: String,
@@ -272,7 +272,7 @@ struct RevokeForm {
 
 async fn post_revoke_default(
     state: State<AppState>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     form: CsrfForm<RevokeForm>,
@@ -283,7 +283,7 @@ async fn post_revoke_default(
 async fn post_revoke_named(
     state: State<AppState>,
     Path(slug): Path<String>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     form: CsrfForm<RevokeForm>,
@@ -294,7 +294,7 @@ async fn post_revoke_named(
 async fn post_revoke(
     State(state): State<AppState>,
     slug: Option<String>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<RevokeForm>,
@@ -409,10 +409,10 @@ async fn invite_accept_get(
             .into_response();
     }
 
-    let session = match session {
-        OptionalSession::Ok { session, .. } => Some(*session),
-        _ => None,
-    };
+    let target = format!("/invite/accept?token={}", crate::web::urlencode(&token));
+    if let Some(resp) = session.step_up_or_error(&state, &locale, &target, &target) {
+        return resp;
+    }
 
     let org = orgs::org_by_id(&state.db, &invite.org_id)
         .await
@@ -434,7 +434,7 @@ async fn invite_accept_get(
     };
 
     // Anonymous: send to registration, preserve token through finalize.
-    let Some(session) = session else {
+    let Some(session) = session.ok() else {
         let return_to = format!(
             "{}/invite/finalize?token={}",
             state.cfg.self_.url.trim_end_matches('/'),
@@ -576,16 +576,21 @@ async fn invite_accept_post(
         return render_invalid_invite(&state, &csrf_token, locale, "Invite expired")
             .into_response();
     }
-    let session = match session {
-        OptionalSession::Ok { session, .. } => *session,
-        _ => {
-            return Redirect::to(&format!(
-                "/invite/accept?token={}",
-                crate::web::urlencode(&form.token)
-            ))
-            .into_response();
-        }
+    let target = format!(
+        "/invite/accept?token={}",
+        crate::web::urlencode(&form.token)
+    );
+    if let Some(resp) = session.step_up_or_error(&state, &locale, &target, &target) {
+        return resp;
+    }
+    let Some(session) = session.ok() else {
+        return Redirect::to(&format!(
+            "/invite/accept?token={}",
+            crate::web::urlencode(&form.token)
+        ))
+        .into_response();
     };
+
     let session_email = session.email();
     if session_email.to_lowercase() != invite.email.to_lowercase() {
         return render_invalid_invite(
@@ -1515,5 +1520,93 @@ mod invite_post_tests {
             .filter_map(|v| v.to_str().ok())
             .any(|v| v.contains("Expires=Thu, 01 Jan 1970"));
         assert!(cleared, "the flash is one-shot");
+    }
+
+    #[tokio::test]
+    async fn invite_accept_get_and_post_enforce_session_assurance_policy() {
+        use crate::config::SessionAssurancePolicy;
+
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let h = OrgHarness::with_config(cfg).await;
+        orgs::db::create_org(h.db(), "o1", "acme", "Acme", None)
+            .await
+            .unwrap();
+        let token = "tok-policy-1";
+        assert!(
+            orgs::db::insert_invite(
+                h.db(),
+                token,
+                "o1",
+                "invitee@acme.test",
+                Role::Member,
+                None,
+                1,
+            )
+            .await
+            .unwrap()
+        );
+
+        let mut pw = Actor::new("ident-pw", "invitee@acme.test");
+        pw.auth_method = Some("password".into());
+
+        let get_resp = h.get(&format!("/invite/accept?token={token}"), &pw).await;
+        assert_eq!(get_resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            get_resp.location(),
+            Some("/login?aal=aal2&return_to=%2Finvite%2Faccept%3Ftoken%3Dtok-policy-1")
+        );
+
+        let post_resp = h
+            .post_form("/invite/accept", &pw, &[("token", token)])
+            .await;
+        assert_eq!(post_resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            post_resp.location(),
+            Some("/login?aal=aal2&return_to=%2Finvite%2Faccept%3Ftoken%3Dtok-policy-1")
+        );
+        assert_eq!(orgs::org_role(h.db(), "ident-pw", "o1").await, None);
+
+        // Upstream whoami error renders auth-unavailable error boundary on GET & POST without writing membership.
+        let mut err_actor = Actor::new("ident-err", "invitee@acme.test");
+        err_actor.upstream_error = true;
+        let get_err = h
+            .get(&format!("/invite/accept?token={token}"), &err_actor)
+            .await;
+        assert_eq!(get_err.status, StatusCode::OK);
+        assert!(get_err.location().is_none());
+        assert!(
+            get_err
+                .body
+                .contains(r#"href="/invite/accept?token=tok-policy-1""#),
+            "{}",
+            get_err.body
+        );
+        let post_err = h
+            .post_form("/invite/accept", &err_actor, &[("token", token)])
+            .await;
+        assert_eq!(post_err.status, StatusCode::OK);
+        assert!(post_err.location().is_none());
+        assert!(
+            post_err
+                .body
+                .contains(r#"href="/invite/accept?token=tok-policy-1""#),
+            "{}",
+            post_err.body
+        );
+        assert_eq!(orgs::org_role(h.db(), "ident-err", "o1").await, None);
+
+        let mut pk = Actor::new("ident-pk", "invitee@acme.test");
+        pk.auth_method = Some("passkey".into());
+        let get_ok = h.get(&format!("/invite/accept?token={token}"), &pk).await;
+        assert_eq!(get_ok.status, StatusCode::OK);
+        let post_ok = h
+            .post_form("/invite/accept", &pk, &[("token", token)])
+            .await;
+        assert_eq!(post_ok.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            orgs::org_role(h.db(), "ident-pk", "o1").await,
+            Some(Role::Member)
+        );
     }
 }

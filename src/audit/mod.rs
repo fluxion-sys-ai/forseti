@@ -152,6 +152,10 @@ pub mod action {
     pub const ADMIN_RESOURCE_DELETED: &str = "admin.resource.deleted";
     pub const ADMIN_RESOURCE_CLAIMS_UPDATED: &str = "admin.resource.claims_updated";
     pub const RESOURCE_SCOPES_CHANGED: &str = "resource.scopes_changed";
+    pub const ADMIN_IDENTITY_CREATED: &str = "admin.identity.created";
+    pub const ADMIN_IDENTITY_UPDATED: &str = "admin.identity.updated";
+    pub const ADMIN_IDENTITY_VERIFICATION_CHANGED: &str = "admin.identity.verification_changed";
+    pub const ADMIN_IDENTITY_PASSWORD_SET: &str = "admin.identity.password_set";
     pub const ADMIN_IDENTITY_DISABLED: &str = "admin.identity.disabled";
     pub const ADMIN_IDENTITY_ENABLED: &str = "admin.identity.enabled";
     pub const ADMIN_IDENTITY_DELETED: &str = "admin.identity.deleted";

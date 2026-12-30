@@ -71,6 +71,12 @@ pub(crate) async fn root(
             }
         },
         async {
+            if let Some(id) = session.identity.as_ref()
+                && id.has_second_factor.is_some()
+                && id.credentials.is_some()
+            {
+                return Ok((**id).clone());
+            }
             match session_identity.as_deref() {
                 Some(id) => state.identity.admin_get_identity_full(id).await,
                 None => Err(anyhow::anyhow!("session has no identity id")),
@@ -246,5 +252,120 @@ mod tests {
             (false, false)
         );
         assert_eq!(badges(None, &["totp"]), (false, false));
+    }
+
+    #[cfg(feature = "identity-ory")]
+    #[tokio::test]
+    async fn root_reuses_populated_session_identity_and_falls_back_when_absent() {
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use axum::response::IntoResponse;
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+        use tower::ServiceExt;
+
+        use crate::backend::identity::{Aal, AuthMethod, WhoamiOutcome};
+        use crate::orgs::middleware::CachedWhoami;
+
+        async fn run(identity: Identity) -> (StatusCode, Vec<String>, String) {
+            let calls: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+            let calls_cl = calls.clone();
+            let kratos = axum::Router::new().fallback(move |req: Request<Body>| {
+                let calls = calls_cl.clone();
+                async move {
+                    let path = req.uri().path().to_string();
+                    calls.lock().unwrap().push(path.clone());
+                    if path.ends_with("/sessions") {
+                        return axum::Json(serde_json::json!([])).into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "id": "u1",
+                        "schema_id": "default",
+                        "schema_url": "",
+                        "traits": { "email": "u1@example.com" },
+                        "credentials": {
+                            "totp": { "config": { "totp_url": "otpauth://..." } }
+                        }
+                    }))
+                    .into_response()
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, kratos).await.unwrap() });
+
+            let mut cfg = crate::config::AppConfig::test_fixture();
+            cfg.kratos.public_url = base.clone();
+            cfg.kratos.admin_url = base;
+            let db = crate::db::test_pool().await;
+            let secret = [0x42u8; 32];
+            let backend = crate::backend::build_identity(
+                &cfg,
+                &db,
+                &crate::secrets::Secrets::single(&secret),
+            );
+            let app = axum::Router::new()
+                .route("/", axum::routing::get(super::root))
+                .with_state(crate::state::AppState::for_test(cfg, db, backend, &secret));
+
+            let session = Session {
+                id: "s1".into(),
+                active: Some(true),
+                authenticator_assurance_level: Some(Aal::Aal2),
+                authentication_methods: Some(vec![AuthMethod {
+                    method: Some("totp".into()),
+                    aal: Some(Aal::Aal2),
+                    ..AuthMethod::default()
+                }]),
+                identity: Some(Box::new(identity)),
+                ..Default::default()
+            };
+            let mut req = Request::get("/").body(Body::empty()).unwrap();
+            req.extensions_mut()
+                .insert(CachedWhoami(Arc::new(WhoamiOutcome::Ok(Box::new(session)))));
+            let resp = app.oneshot(req).await.unwrap();
+            let status = resp.status();
+            let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body = String::from_utf8_lossy(&bytes).into_owned();
+            let seen = calls.lock().unwrap().clone();
+            (status, seen, body)
+        }
+
+        // 1. Populated `has_second_factor` + `credentials` skips `/admin/identities/u1`.
+        let populated = Identity {
+            id: "u1".into(),
+            schema_id: "default".into(),
+            traits: Some(serde_json::json!({ "email": "u1@example.com" })),
+            has_second_factor: Some(true),
+            credentials: Some(HashMap::from([
+                ("totp".into(), Credential::default()),
+                ("lookup_secret".into(), Credential::default()),
+            ])),
+            ..Default::default()
+        };
+        let (status, calls, _body) = run(populated).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            calls.iter().all(|p| !p.ends_with("/admin/identities/u1")),
+            "populated session.identity must skip admin_get_identity_full: {calls:?}"
+        );
+
+        // 2. Unpopulated `has_second_factor: None` falls back to `/admin/identities/u1`.
+        let unpopulated = Identity {
+            id: "u1".into(),
+            schema_id: "default".into(),
+            traits: Some(serde_json::json!({ "email": "u1@example.com" })),
+            has_second_factor: None,
+            credentials: None,
+            ..Default::default()
+        };
+        let (status, calls, _body) = run(unpopulated).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(
+            calls.iter().any(|p| p.ends_with("/admin/identities/u1")),
+            "unpopulated session.identity must fall back to admin_get_identity_full: {calls:?}"
+        );
     }
 }

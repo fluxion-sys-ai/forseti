@@ -322,11 +322,30 @@ struct MessageDispatch {
 // --- Requests ---------------------------------------------------------------
 
 #[derive(Serialize)]
+pub(super) struct NewIdentityCredentials {
+    pub password: NewPasswordCredential,
+}
+
+#[derive(Serialize)]
+pub(super) struct NewPasswordCredential {
+    pub config: NewPasswordCredentialConfig,
+}
+
+#[derive(Serialize)]
+pub(super) struct NewPasswordCredentialConfig {
+    pub password: String,
+}
+
+#[derive(Serialize)]
 pub(super) struct CreateIdentityBody<'a> {
     pub schema_id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata_admin: Option<Value>,
     pub traits: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verifiable_addresses: Option<Vec<NewAddress<'a>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<NewIdentityCredentials>,
 }
 
 #[derive(Serialize)]
@@ -349,6 +368,8 @@ pub(super) struct UpdateIdentityBody {
     pub schema_id: String,
     pub state: IdentityState,
     pub traits: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub credentials: Option<NewIdentityCredentials>,
 }
 
 /// One RFC 6902 operation.

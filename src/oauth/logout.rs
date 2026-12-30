@@ -131,6 +131,10 @@ pub(crate) async fn oauth_logout_submit(
         }
     };
     let cookie = cookies::cookie_header(&headers);
+    if session.is_upstream_error() {
+        tracing::error!("refusing OAuth logout while identity session lookup is unavailable");
+        return Redirect::to("/error").into_response();
+    }
     let owes_second_factor = matches!(session, OptionalSession::InsufficientAal);
     // An AAL1 session names no identity to compare, so it ends before the check reads what is active.
     if owes_second_factor {
@@ -659,6 +663,29 @@ mod tests {
             let b = Aal1::new(Some("bob")).await;
             record(&b.state, &[("sid-asked", "bob", "ks-bob")]).await;
             refused(&b).await;
+        }
+    }
+
+    #[cfg(feature = "oauth-ory")]
+    #[tokio::test]
+    async fn upstream_whoami_error_fails_closed_on_oauth_logout() {
+        // OP-initiated logout (subject present, no client) must not accept or tear down sessions.
+        let b = Aal1::new(None).await;
+        let resp = confirm(&b.state, OptionalSession::UpstreamError, &b.cookie).await;
+        assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers()[axum::http::header::LOCATION], "/error");
+        assert_eq!(b.live().await.len(), 2);
+        assert!(b.revoked().is_empty());
+
+        // Stale-hint RP logout for another subject must also fail closed without ending sessions.
+        #[cfg(feature = "identity-ory")]
+        {
+            let b = Aal1::new(Some("bob")).await;
+            let resp = confirm(&b.state, OptionalSession::UpstreamError, &b.cookie).await;
+            assert_eq!(resp.status(), axum::http::StatusCode::SEE_OTHER);
+            assert_eq!(resp.headers()[axum::http::header::LOCATION], "/error");
+            assert_eq!(b.live().await.len(), 2);
+            assert!(b.revoked().is_empty());
         }
     }
 }

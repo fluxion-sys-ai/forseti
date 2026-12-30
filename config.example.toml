@@ -99,7 +99,7 @@ url = "http://localhost:3000"
 # extra_form_action = ["https://idp.example.com"]
 
 [brand]
-name          = "Forseti"
+name          = "Fluxion"
 support_email = "support@example.com"
 # logo_url    = "https://example.com/logo.svg"   # must be an absolute http(s) URL; anything else is a startup error
 # consent_intro = "The application below is requesting access to your account."
@@ -113,13 +113,13 @@ support_email = "support@example.com"
 # Operator identity string shown on pre-auth cards (login, consent, device
 # verify). The strongest anti-phishing lever against a tenant impersonating
 # the operator brand — NEVER set this from tenant-controlled input.
-# operator_trust_anchor = "Forseti"
+# operator_trust_anchor = "Fluxion"
 
-# Operator-editable legal pages: /privacy, /terms, /imprint. Forseti ships short
-# English defaults; to override, point `dir` at a directory and drop markdown
-# files named `{doc}.{locale}.md` in it (doc = privacy|terms|imprint). Resolution
-# per request: `{doc}.{locale}.md` -> `{doc}.en.md` -> the shipped default. So
-# `privacy.de.md` serves German visitors, `privacy.en.md` everyone else.
+# /privacy and /terms redirect to Fluxion’s official policies by default.
+# To serve instance-specific legal pages, set `dir` and supply Markdown files
+# named `{doc}.{locale}.md` (doc = privacy|terms|imprint). Local rendering falls
+# back from `{doc}.{locale}.md` to `{doc}.en.md` to the embedded template.
+# /imprint is always local and is not linked in the default footer.
 # A set-but-missing directory is a startup error (fail fast, not silent fallback).
 # [legal]
 # dir = "/etc/forseti/legal"
@@ -309,16 +309,41 @@ support_email = "support@example.com"
 # "formshive:integrations:write" = "Create and modify your form integrations" # step-up only
 # "formshive:admin"              = "Delete your forms, submissions and integrations" # step-up only
 
-# Registration page-render rate limiter. `GET /registration` is throttled per
-# source IP AND by a global all-callers bucket to blunt signup-page grinding.
-# NOTE this bounds page renders, not account creation — the browser POSTs
-# registration straight to Kratos, which Forseti never sees. Per-IP defaults are
-# 30/min + 300/hour; because many legitimate users share one egress IP behind a
-# corporate NAT / CGNAT, keep the per-IP window generous and lean on the global
-# bucket (120/min + 1200/hour) as the real abuse backstop. Values are clamped to
-# the same ceilings as the other rate keys (per-minute 1_000, per-hour 10_000).
-# Set any bucket to 0 to disable it.
+# Session assurance policy for normal portal login and OAuth login/consent,
+# evaluated server-side from the session's actual `authentication_methods` and
+# `authenticator_assurance_level` returned by Kratos (or the native backend).
+#
+# - "default" (default): accept any active session that `whoami` returns; no
+#   extra Forseti second-factor gate on normal portal or OAuth routes.
+# - "password_requires_second_factor": password-only AAL1 sessions must step up
+#   to AAL2 (even if the identity also has a Passkey enrolled); Passkey AAL1
+#   sessions, AAL2 sessions, and other non-password AAL1 methods (OIDC, SAML,
+#   recovery) pass directly. An AAL1 session with no identifiable method fails
+#   closed and requires step-up.
+# - "passkey_or_aal2": only genuine AAL2 sessions or Passkey AAL1 sessions are
+#   allowed on normal portal and OAuth routes; any other AAL1 session must step
+#   up to AAL2.
+#
+# Passkey AAL1 sessions are never spoofed as AAL2: `/admin/*` and OAuth clients
+# explicitly requesting `acr_values=aal2` still require a genuine AAL2 session,
+# and ID-token `acr` still reports the session's real AAL.
+#
+# Kratos (`identity-ory`) note: when enabling a non-default policy, set Kratos
+# `session.whoami.required_aal: aal1` (while keeping
+# `selfservice.flows.settings.required_aal: highest_available`) so Passkey AAL1
+# sessions reach Forseti's policy check even on accounts that also have TOTP or
+# WebAuthn 2FA enrolled. Browsers still POST Kratos self-service settings
+# directly to Kratos.
+#
+# Registration rate limits: Forseti only sees GET /registration; the browser
+# POSTs registration straight to Kratos, which Forseti never sees. Per-IP
+# defaults are 30/min + 300/hour; because many legitimate users share one egress
+# IP behind a corporate NAT / CGNAT, keep the per-IP window generous and lean on
+# the global bucket (120/min + 1200/hour) as the real abuse backstop. Values are
+# clamped to the same ceilings as the other rate keys (per-minute 1_000,
+# per-hour 10_000). Set any bucket to 0 to disable it.
 # [auth]
+# session_assurance_policy             = "default"
 # registration_ip_rate_per_minute     = 30
 # registration_ip_rate_per_hour        = 300
 # registration_global_rate_per_minute  = 120
@@ -343,23 +368,26 @@ support_email = "support@example.com"
 # Identity-management knobs. `unverified_ttl_days` is the window used by the
 # `forseti unverified-prune` CLI: an identity with only unverified addresses is
 # deleted when it and its newest address are older than this many days, unless
-# it is the sole owner of an organization with other members. Default 7
-# keeps an unverified squatter from blocking the legitimate owner of an address;
-# dial up for slower onboarding flows. `privileged_session_minutes` (both
-# builds) is how long after sign-in settings changes go through without
-# re-authentication; on the Ory build it must match Kratos's
-# `privileged_session_max_age`.
+# it is the sole owner of an organization with other members, was previously
+# verified, or was provisioned by an admin. Default 7 keeps an unverified
+# squatter from blocking the legitimate owner of an address; dial up for slower
+# onboarding flows. `privileged_session_minutes` (both builds) is how long
+# after sign-in settings changes go through without re-authentication; on the
+# Ory build it must match Kratos's `privileged_session_max_age`.
+# `password_min_length` (8 to 256, both builds): shortest accepted password,
+# counted in characters after NFC normalisation. Values below 15 fit only with
+# a second factor (NIST SP 800-63B-4). Applies to all passwords on the native
+# build, and to Tier-1 admin password writes (`/admin/identities/new` and
+# `/admin/identities/{id}/edit`) on the Ory build.
+# `password_breach_check` (both builds): sends the first five hex characters of
+# the password's SHA-1 to the HaveIBeenPwned range API and lets the password
+# through when the lookup fails. Set false where Forseti must not reach
+# api.pwnedpasswords.com (including air-gapped Ory builds that use admin
+# password writes).
 #
 # Native build only, with their defaults below:
 # `session_lifespan_hours` (1 to 8760): a session ends this long after its last
 # sign-in, re-authentication or second-factor step, however active it is.
-# `password_min_length` (8 to 256): shortest accepted password, counted in
-# characters after NFC normalisation. Values below 15 fit only with a second
-# factor (NIST SP 800-63B-4).
-# `password_breach_check`: sends the first five hex characters of the
-# password's SHA-1 to the HaveIBeenPwned range API and lets the password
-# through when the lookup fails. Set false where Forseti must not reach
-# api.pwnedpasswords.com.
 # `login_ip_rate_per_minute`, `login_ip_rate_per_hour`: sign-in form submits
 # per client IP (a plain 429 past either bucket).
 # `login_identifier_rate_per_15m`: password attempts per email address per 15
@@ -369,8 +397,9 @@ support_email = "support@example.com"
 # a limit off.
 # `registration_enabled`: false closes self-registration (password, passkey and
 # provider sign-up for an address without an account); accounts then come only
-# from SAML just-in-time sign-in. Register the first admin before turning it
-# off. The Kratos build uses `selfservice.flows.registration.enabled` instead.
+# from Tier-1 admin creation at `/admin/identities/new` or SAML just-in-time
+# sign-in. Register the first admin before turning it off. The Kratos build uses
+# `selfservice.flows.registration.enabled` instead.
 # `mail_template_dir`: native build only. Overrides for the verification,
 # recovery, sign-in code and notice mail, as `<kind>/` and `<kind>/<locale>/`
 # directories of minijinja templates (`email.subject.j2`, `email.body.txt.j2`,
@@ -645,6 +674,8 @@ support_email = "support@example.com"
 # invite_ttl_days = 7
 # invites_per_recipient_per_hour = 5
 # invites_per_org_per_hour = 100
+# Enable only after every account-deletion writer has been upgraded.
+# direct_member_add_enabled = false
 # reserved_names = ["admin", "forseti", "portal", "system", "root"]
 # logo_ip_rate_per_minute = 60
 # logo_ip_rate_per_hour = 600

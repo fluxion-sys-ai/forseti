@@ -627,7 +627,9 @@ impl NativeBackend {
             return Ok(Some(Dispatch::Forged));
         };
         let cookie = crate::cookies::cookie_header(headers);
-        let (mut flow, session) = match self.check(kind, &payload.f, &cookie, false).await? {
+        let super::CheckedFlow {
+            mut flow, session, ..
+        } = match self.check(kind, &payload.f, &cookie, false, false).await? {
             Checked::Ok(found) => *found,
             Checked::Missing | Checked::Expired => return Ok(Some(Dispatch::Expired)),
             Checked::TimedOut { restart, return_to } => {
@@ -1427,6 +1429,13 @@ async fn settings_callback(
     let Some(session) = cb.session.take() else {
         return Ok(expired());
     };
+    if backend.session_requires_step_up(&session) {
+        return Ok(SubmitOutcome::Redirect {
+            location: crate::auth::aal2_step_up_url("/settings"),
+            set_cookies: Vec::new(),
+        }
+        .into());
+    }
     let Some(row) = store::row_by_id(&backend.db, &session.identity_id).await? else {
         return Ok(expired());
     };
@@ -1823,6 +1832,69 @@ mod tests {
             land("forseti_provider_link", false).await,
             Landing::Continue,
             "the plain name is no pending link on https"
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_callback_blocks_password_aal1_under_session_assurance_policy() {
+        use crate::identity_native::flows::InitParams;
+        use crate::identity_native::test_support::{
+            Browser, DEVICE, identity_with_password, start,
+        };
+
+        let db = crate::db::test_pool().await;
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy =
+            crate::config::SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let backend = NativeBackend::new(&cfg, &db, &crate::secrets::Secrets::single(&[0x42; 32]));
+
+        // Verified password-only user with NO strong factors enrolled.
+        let id = identity_with_password(&db, "u@x.test", true).await;
+        let issued = backend
+            .issue_session(&id, "password", None, Aal::Aal1, DEVICE)
+            .await
+            .unwrap();
+        let mut browser = Browser::new();
+        browser.session = Some(issued.token.clone());
+        let flow_id = start(
+            &backend,
+            &browser,
+            FlowKind::Settings,
+            InitParams {
+                return_to: Some("/settings/2fa"),
+                ..Default::default()
+            },
+        )
+        .await;
+        let sess_row = session::find_live(&db, &issued.id).await.unwrap().unwrap();
+        let unlimited = SharedBuckets::default();
+        let cb = Callback {
+            flow: backend.load_flow(&flow_id).await.unwrap().unwrap(),
+            provider: "stub",
+            session: Some(sess_row),
+            device: DEVICE,
+            hop_started_at: 0,
+            creation: &unlimited,
+            req: &crate::identity_native::RequestMeta::fixture(),
+        };
+        let user = UpstreamUser {
+            subject: "sub-1".into(),
+            email: Some("u@x.test".into()),
+            first: None,
+            last: None,
+            auth_time: None,
+        };
+        let submitted = settings_callback(&backend, cb, user).await.unwrap();
+        let SubmitOutcome::Redirect { location, .. } = submitted.outcome else {
+            panic!("expected AAL2 step-up redirect from settings_callback");
+        };
+        assert_eq!(location, "/login?aal=aal2&return_to=%2Fsettings");
+        assert!(
+            store::link_owner(&db, "stub", "sub-1")
+                .await
+                .unwrap()
+                .is_none(),
+            "password-only AAL1 session must not link an upstream provider"
         );
     }
 }

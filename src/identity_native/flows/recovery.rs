@@ -1734,6 +1734,7 @@ mod tests {
                 flow: stale,
                 form: &form,
                 session: None,
+                step_up_allowance: None,
                 device: DEVICE,
                 session_token: None,
                 req: &crate::identity_native::RequestMeta::fixture(),

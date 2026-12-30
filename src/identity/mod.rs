@@ -7,6 +7,7 @@
 pub mod claim_email;
 pub mod delete;
 pub mod pseudonymise;
+pub(crate) mod reconcile_memberships;
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
 
@@ -376,6 +377,9 @@ pub async fn prune_unverified(
 /// are ignored too: they're typically API-only identities (or test
 /// fixtures) that have no concept of "verified".
 fn should_prune(ident: &crate::backend::identity::Identity, cutoff: DateTime<Utc>) -> bool {
+    if ident.was_ever_verified() || ident.is_admin_provisioned() {
+        return false;
+    }
     // `created_at` is an ISO-8601 string; an unparseable timestamp is
     // suspicious enough that we skip rather than delete.
     let Some(created_at_str) = ident.created_at.as_deref() else {
@@ -574,6 +578,178 @@ mod tests {
             Some(vec![addr("a@example.com", false), garbled]),
         );
         assert!(should_prune(&id, cutoff()));
+    }
+
+    #[test]
+    fn should_not_prune_established_account_toggled_unverified() {
+        let mut native_unverified = ident(
+            Some("2025-01-01T00:00:00Z"),
+            Some(vec![addr("a@example.com", false)]),
+        );
+        native_unverified.ever_verified = Some(true);
+        assert!(!should_prune(&native_unverified, cutoff()));
+
+        let mut kratos_marked = ident(
+            Some("2025-01-01T00:00:00Z"),
+            Some(vec![addr("a@example.com", false)]),
+        );
+        kratos_marked.metadata_admin = Some(serde_json::json!({
+            crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED: true
+        }));
+        assert!(!should_prune(&kratos_marked, cutoff()));
+
+        let historical_verified_at = VerifiableAddress {
+            verified_at: Some("2025-02-01T00:00:00Z".to_string()),
+            ..addr("a@example.com", false)
+        };
+        let with_hist = ident(
+            Some("2025-01-01T00:00:00Z"),
+            Some(vec![historical_verified_at]),
+        );
+        assert!(!should_prune(&with_hist, cutoff()));
+
+        let mut admin_provisioned = ident(
+            Some("2025-01-01T00:00:00Z"),
+            Some(vec![addr("a@example.com", false)]),
+        );
+        admin_provisioned.metadata_admin = Some(serde_json::json!({
+            crate::backend::identity::METADATA_ADMIN_PROVISIONED: true
+        }));
+        assert!(!should_prune(&admin_provisioned, cutoff()));
+    }
+
+    #[cfg(all(feature = "identity-native", feature = "oauth-native"))]
+    #[tokio::test]
+    async fn prune_spares_established_native_identity_unverified_by_admin() {
+        use crate::backend::identity::AdminUpdateIdentity;
+
+        let db = crate::db::test_pool().await;
+        let backend = IdentityImpl::for_test(&db);
+        let oauth = crate::backend::build_oauth(
+            &AppConfig::test_fixture(),
+            &db,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+        let id = plant_native(&db, 1, "2025-01-01T00:00:00Z", true)
+            .await
+            .unwrap()
+            .remove(0);
+        let email = format!("{id}@example.test");
+        backend
+            .admin_update_identity(
+                &id,
+                &AdminUpdateIdentity {
+                    schema_id: None,
+                    email: email.clone(),
+                    email_verified: false,
+                    first_name: None,
+                    last_name: None,
+                    preferred_language: None,
+                    traits: serde_json::json!({ "email": email }),
+                    new_password: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        let key_path =
+            std::env::temp_dir().join(format!("forseti-prune-{}.pem", uuid::Uuid::new_v4()));
+        let signing_key = crate::webhook::SigningKey::load_or_generate(
+            &key_path,
+            crate::config::WebhookSigningAlg::EdDsa,
+        )
+        .expect("signing key");
+        let env = DeleteEnv {
+            db: &db,
+            identity: &backend,
+            oauth: &oauth,
+            signing_key: &signing_key,
+            self_url: "http://localhost:3000",
+            issuer: "http://localhost:3000",
+        };
+        let outcome = prune_unverified(&env, 0, Some(&id)).await.unwrap();
+        assert_eq!(outcome.deleted, 0);
+        assert!(
+            backend
+                .admin_get_identity_optional(&id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        // Direct DeleteReason::Prune guard in delete_identity must also refuse it.
+        let direct_est = delete_with(&db, &backend, &oauth, &id, DeleteReason::Prune, false).await;
+        assert!(matches!(direct_est, Err(DeleteError::Verified)));
+
+        // Unverified admin-created identities must also survive both should_prune and DeleteReason::Prune.
+        let admin_created = backend
+            .admin_create_identity(&crate::backend::identity::AdminCreateIdentity {
+                schema_id: "default".into(),
+                email: "admin-prov-prune@example.test".into(),
+                email_verified: false,
+                first_name: Some("Pre".into()),
+                last_name: Some("Provisioned".into()),
+                preferred_language: None,
+                traits: serde_json::json!({ "email": "admin-prov-prune@example.test" }),
+                password: None,
+            })
+            .await
+            .unwrap();
+        async {
+            let aid = admin_created.id.clone();
+            Ok::<_, anyhow::Error>(crate::db_interact!(&db, |c| {
+                use crate::schema::identities;
+                use diesel::prelude::*;
+                diesel::update(identities::table.find(&aid))
+                    .set(identities::created_at.eq("2025-01-01T00:00:00Z"))
+                    .execute(c)
+            })?)
+        }
+        .await
+        .unwrap();
+        let outcome = prune_unverified(&env, 0, Some(&admin_created.id))
+            .await
+            .unwrap();
+        assert_eq!(outcome.deleted, 0);
+        let direct_prov = delete_with(
+            &db,
+            &backend,
+            &oauth,
+            &admin_created.id,
+            DeleteReason::Prune,
+            false,
+        )
+        .await;
+        assert!(matches!(direct_prov, Err(DeleteError::Verified)));
+        assert!(
+            backend
+                .admin_get_identity_optional(&admin_created.id)
+                .await
+                .unwrap()
+                .is_some()
+        );
+
+        // An unverified self-registered squatter must NOT evade pruning by touching updated_at.
+        let squatter_id = plant_native(&db, 1, "2025-01-01T00:00:00Z", false)
+            .await
+            .unwrap()
+            .remove(0);
+        backend
+            .admin_set_identity_language(&squatter_id, "de")
+            .await
+            .unwrap();
+        let squatter_outcome = prune_unverified(&env, 1, Some(&squatter_id)).await.unwrap();
+        let _ = std::fs::remove_file(&key_path);
+        assert_eq!(
+            squatter_outcome.deleted, 1,
+            "touching updated_at must not extend an unverified squatter's prune TTL"
+        );
+        assert!(
+            backend
+                .admin_get_identity_optional(&squatter_id)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[cfg(all(feature = "identity-native", feature = "oauth-native"))]
@@ -1223,6 +1399,30 @@ mod tests {
 
     #[cfg(all(feature = "identity-ory", feature = "oauth-ory"))]
     #[tokio::test]
+    async fn a_late_delete_confirmation_settles_its_pending_notification() {
+        let db = crate::db::test_pool().await;
+        let ory = OryStub::start(202, (200, "")).await;
+        assert!(matches!(ory.delete(&db).await, Err(DeleteError::Kratos(_))));
+        assert_eq!(outbox(&db).await, [notified_in("RESERVED")]);
+
+        // The backend later confirms absence. Both the synchronous and the
+        // recovery paths use the same atomic membership cleanup.
+        ory.script.lock().unwrap().lookup = (404, NOT_FOUND);
+        assert!(
+            ory.identity
+                .admin_get_identity_optional(ORY_ID)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        crate::orgs::db::remove_member_everywhere(&db, ORY_ID)
+            .await
+            .unwrap();
+        assert_eq!(outbox(&db).await, [notified_in("CONFIRMED")]);
+    }
+
+    #[cfg(all(feature = "identity-ory", feature = "oauth-ory"))]
+    #[tokio::test]
     async fn a_failed_delete_of_a_gone_identity_carries_on() {
         let db = crate::db::test_pool().await;
         let ory = OryStub::start(500, (404, NOT_FOUND)).await;
@@ -1244,9 +1444,9 @@ mod tests {
 
     #[cfg(all(feature = "identity-ory", feature = "oauth-ory"))]
     #[tokio::test]
-    async fn a_failed_delete_aborts_and_the_retry_notifies_the_same_apps() {
+    async fn a_rejected_delete_aborts_and_the_retry_notifies_the_same_apps() {
         let db = crate::db::test_pool().await;
-        let ory = OryStub::start(500, (200, "")).await;
+        let ory = OryStub::start(403, (200, "")).await;
 
         let result = ory.delete(&db).await;
         assert!(matches!(result, Err(DeleteError::Kratos(_))));
@@ -1277,13 +1477,13 @@ mod tests {
         assert_unanswered(&ory, &db, "404 Not Found").await;
     }
 
-    /// The delete fails with the webhooks PENDING, the grants kept and a failed audit row naming
+    /// The delete fails with the webhooks RESERVED, the grants kept and a failed audit row naming
     /// the lookup's `status`.
     #[cfg(all(feature = "identity-ory", feature = "oauth-ory"))]
     async fn assert_unanswered(ory: &OryStub, db: &DbPool, status: &str) {
         let result = ory.delete(db).await;
         assert!(matches!(result, Err(DeleteError::Kratos(_))));
-        assert_eq!(outbox(db).await, [notified_in("PENDING")]);
+        assert_eq!(outbox(db).await, [notified_in("RESERVED")]);
         assert!(
             !ory.deletes().iter().any(|d| d.contains("sessions/consent")),
             "{:?}",

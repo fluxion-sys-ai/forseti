@@ -40,8 +40,9 @@ pub(super) struct GrantRow {
 }
 
 impl GrantRow {
-    /// A saved consent may outlive its mapping or have broader scope than a refreshed token.
-    pub(super) fn id_claims_for<'a>(
+    /// Scope-released claims from `id_token_claims`, used by `/userinfo` before adding
+    /// `userinfo_claims` so claims granted only for `id_token` stay out of `/userinfo`.
+    pub(super) fn scope_claims_for<'a>(
         &self,
         scopes: impl IntoIterator<Item = &'a str>,
     ) -> Result<serde_json::Map<String, serde_json::Value>> {
@@ -49,6 +50,25 @@ impl GrantRow {
             serde_json::Value::Object(m) => crate::oauth::consent::claims_for_scope(m, scopes),
             _ => Default::default(),
         })
+    }
+
+    /// Claims released into an ID token: scope-released claims plus any claims explicitly
+    /// granted for `id_token` through the OIDC `claims` parameter (OIDC Core 5.5).
+    pub(super) fn id_claims_for<'a>(
+        &self,
+        scopes: impl IntoIterator<Item = &'a str>,
+    ) -> Result<serde_json::Map<String, serde_json::Value>> {
+        let serde_json::Value::Object(all) = from_json(&self.id_token_claims)? else {
+            return Ok(Default::default());
+        };
+        let mut out = crate::oauth::consent::claims_for_scope(all.clone(), scopes);
+        let granted: ClaimNames = from_json(&self.granted_claims)?;
+        for name in granted.id_token {
+            if let Some(value) = all.get(&name) {
+                out.entry(name).or_insert_with(|| value.clone());
+            }
+        }
+        Ok(out)
     }
 }
 

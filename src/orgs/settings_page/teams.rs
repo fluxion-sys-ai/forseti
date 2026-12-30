@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::audit::{self, AuditCtx, AuditEvent, action, target_kind};
 use crate::audit_metadata;
 use crate::csrf::CsrfForm;
-use crate::extractors::{Csrf, RequireSession, gate_orgs_feature_or_upsell};
+use crate::extractors::{Csrf, RequireSettingsSession, gate_orgs_feature_or_upsell};
 use crate::orgs::{self, Org, teams};
 use crate::page_chrome::{PageChrome, ThemedChrome};
 use crate::render::render;
@@ -91,7 +91,7 @@ pub(super) async fn teams(
     OrgSlug(slug): OrgSlug,
     Query(sel): Query<TeamSelect>,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -244,7 +244,7 @@ pub(super) struct CreateForm {
 pub(super) async fn teams_create(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<CreateForm>,
@@ -293,7 +293,7 @@ pub(super) struct RenameForm {
 pub(super) async fn teams_rename(
     State(state): State<AppState>,
     Path(TeamTarget { slug, team_id }): Path<TeamTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<RenameForm>,
@@ -338,7 +338,7 @@ pub(super) async fn teams_rename(
 pub(super) async fn teams_delete(
     State(state): State<AppState>,
     Path(TeamTarget { slug, team_id }): Path<TeamTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
@@ -390,7 +390,7 @@ pub(super) struct MemberAddForm {
 pub(super) async fn teams_member_add(
     State(state): State<AppState>,
     Path(TeamTarget { slug, team_id }): Path<TeamTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<MemberAddForm>,
@@ -443,7 +443,7 @@ pub(super) async fn teams_member_remove(
         team_id,
         identity_id,
     }): Path<TeamMemberTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     _: CsrfForm<crate::csrf::NoPayload>,

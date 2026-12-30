@@ -19,7 +19,10 @@ use crate::page_chrome::PageChrome;
 use crate::profiles::{self, ProfileLink};
 use crate::state::AppState;
 
-use super::{InlineRenderSection, ProfileSavedQuery, settings_subpage};
+use super::{
+    InlineRenderSection, ProfileSavedQuery, SettingsSection, fetch_settings_subpage,
+    render_settings_subpage,
+};
 
 #[derive(Template)]
 #[template(path = "settings_profile.html")]
@@ -59,13 +62,27 @@ pub(crate) async fn settings_profile(
     banner: crate::handoff::ReferrerBanner,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
 ) -> Response {
-    settings_subpage(
+    let (session, flow) = match fetch_settings_subpage(
+        &state,
+        &headers,
+        &query,
+        SettingsSection::Profile,
+        &sess.session,
+        &locale,
+    )
+    .await
+    {
+        Ok(pair) => pair,
+        Err(resp) => return resp,
+    };
+    render_settings_subpage(
         &state,
         &headers,
         &csrf.0,
-        &query,
         InlineRenderSection::Profile,
-        &sess,
+        &sess.identity_id,
+        session,
+        flow,
         banner,
         saved.profile_saved.unwrap_or(false),
         saved.username_saved.unwrap_or(false),
@@ -93,7 +110,7 @@ pub(crate) struct ExtendedProfileForm {
 
 pub(crate) async fn settings_profile_extended_save(
     State(state): State<AppState>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     CsrfForm(form): CsrfForm<ExtendedProfileForm>,
@@ -266,7 +283,7 @@ pub(crate) async fn save_username(
 /// is a standard `profile` claim and RPs provision local accounts from it.
 pub(crate) async fn settings_profile_username_save(
     State(state): State<AppState>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     CsrfForm(form): CsrfForm<UsernameForm>,
@@ -316,7 +333,7 @@ pub(crate) struct LangForm {
 
 pub(crate) async fn settings_language_save(
     State(state): State<AppState>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     CsrfForm(form): CsrfForm<LangForm>,

@@ -127,7 +127,10 @@ fn not_found() -> Response {
 /// caller proved a session, and refusing would leave a broken image on a
 /// step-up screen.
 fn session_may_fetch(session: &OptionalSession) -> bool {
-    !matches!(session, OptionalSession::None)
+    matches!(
+        session,
+        OptionalSession::Ok { .. } | OptionalSession::InsufficientAal
+    )
 }
 
 /// `GET /clients/{client_id}/logo`.
@@ -256,6 +259,7 @@ mod tests {
     #[test]
     fn anonymous_callers_are_refused() {
         assert!(!session_may_fetch(&OptionalSession::None));
+        assert!(!session_may_fetch(&OptionalSession::UpstreamError));
         assert!(session_may_fetch(&OptionalSession::InsufficientAal));
     }
 }

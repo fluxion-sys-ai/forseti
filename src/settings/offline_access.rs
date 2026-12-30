@@ -39,7 +39,7 @@ async fn privileged_gate(
         headers,
         query,
         SettingsSection::OfflineAccess,
-        sess,
+        &sess.session,
         locale,
     )
     .await?;

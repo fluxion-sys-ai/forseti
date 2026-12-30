@@ -1,5 +1,13 @@
 //! Identity and session types.
 
+mod assurance;
+
+pub(crate) use assurance::credential_enrolled;
+pub(crate) use assurance::has_only_passwordless_webauthn;
+pub(crate) use assurance::has_only_spent_lookup_secret;
+#[cfg(feature = "identity-ory")]
+pub(crate) use assurance::has_webauthn_security_key;
+
 use std::collections::HashMap;
 
 use serde::Serialize;
@@ -121,6 +129,61 @@ pub struct Credential {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct IdentitySchemaDoc {
+    pub id: String,
+    pub schema: Value,
+}
+
+/// Resolve local `#/...` JSON Pointer `$ref`s within `root`, bounding chain depth
+/// and refusing `$id` sub-resource jumps so nested resources never resolve fragments
+/// against the outer schema document.
+pub(crate) fn resolve_local_ref<'a>(root: &'a Value, mut node: &'a Value) -> Option<&'a Value> {
+    let mut refs = 0;
+    if !std::ptr::eq(node, root) && node.get("$id").is_some() {
+        return None;
+    }
+    while let Some(reference) = node.get("$ref") {
+        refs += 1;
+        if refs > 32 {
+            return None;
+        }
+        let pointer = reference
+            .as_str()
+            .and_then(|s| s.strip_prefix('#'))
+            .filter(|p| p.starts_with('/') && !p.contains('%'))?;
+        // A pointer may jump into a nested resource without visiting its ancestors
+        // in the walk. Never resolve subsequent fragments against the outer root.
+        let mut prefix = pointer;
+        while let Some((parent, _)) = prefix.rsplit_once('/') {
+            if root.pointer(prefix).is_some_and(|n| n.get("$id").is_some()) {
+                return None;
+            }
+            prefix = parent;
+        }
+        node = root.pointer(pointer)?;
+    }
+    Some(node)
+}
+
+/// True when a JSON Schema node uses composition, conditional, or pattern-matching
+/// keywords whose full property set cannot be determined from `properties` alone.
+pub(crate) fn schema_has_composition_keywords(node: &Value) -> bool {
+    [
+        "oneOf",
+        "anyOf",
+        "allOf",
+        "if",
+        "patternProperties",
+        "$dynamicRef",
+        "$recursiveRef",
+        "dependencies",
+        "dependentSchemas",
+    ]
+    .iter()
+    .any(|k| node.get(k).is_some())
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Identity {
     pub id: String,
     pub schema_id: String,
@@ -143,10 +206,26 @@ pub struct Identity {
     /// Whether the identity has TOTP or a security key, as the backend counts them. `None` when
     /// it was read without its credentials.
     pub has_second_factor: Option<bool>,
+    /// Whether the identity has any strong factor enrolled (TOTP, WebAuthn security key,
+    /// recovery lookup codes, or Passkey), as the backend counts them. `None` when it was read
+    /// without its credentials.
+    pub has_enrolled_strong_factor: Option<bool>,
     /// Whether the identity has a password, as the backend judges it. `None` when it was read
     /// without its credentials.
     pub has_password: Option<bool>,
+    /// Whether the identity has ever held a verified email address, as the backend records it
+    /// (Native's `first_verified_at.is_some()`). `None` when the backend does not expose a
+    /// dedicated column; callers should use [`Identity::was_ever_verified`].
+    pub ever_verified: Option<bool>,
 }
+
+/// `metadata_admin` boolean marker stamped when an established Kratos identity is unverified by
+/// an admin so `unverified-prune` and `/claim-email` never treat it as a never-verified squatter.
+pub(crate) const METADATA_ADMIN_EVER_VERIFIED: &str = "forseti_ever_verified";
+
+/// `metadata_admin` boolean marker stamped when an admin creates an unverified Native identity so
+/// `/verification` and `/claim-email` never treat it as an unauthenticated self-registration.
+pub(crate) const METADATA_ADMIN_PROVISIONED: &str = "forseti_admin_provisioned";
 
 /// What an admin second-factor reset deleted, per kind.
 #[derive(Debug, Default, PartialEq)]
@@ -341,7 +420,7 @@ pub(crate) fn browser_init_url(base: &str, kind: FlowKind, init: FlowInit<'_>) -
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PrivilegedReason {
     /// `session_refresh_required`: session older than `privileged_session_max_age`.
-    #[cfg_attr(feature = "identity-native", expect(dead_code))]
+    #[cfg_attr(all(feature = "identity-native", not(test)), expect(dead_code))]
     SessionRefresh,
     /// `session_aal2_required`: settings group needs AAL2 but the session is AAL1.
     Aal2Required,
@@ -411,6 +490,20 @@ pub(crate) fn metadata_has_key(metadata: Option<&Value>, key: &str) -> bool {
         .is_some_and(|v| !v.is_null())
 }
 
+/// The identity backend explicitly rejected an administrative deletion.
+/// Transport failures and server errors may have completed the deletion and
+/// must not use this marker.
+#[derive(Debug)]
+pub(crate) struct AdminDeleteRejected(pub String);
+
+impl std::fmt::Display for AdminDeleteRejected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for AdminDeleteRejected {}
+
 impl Identity {
     /// The identity's verifiable addresses, for [`address_is_verified`].
     pub(crate) fn addresses(&self) -> Option<&[VerifiableAddress]> {
@@ -421,6 +514,37 @@ impl Identity {
     /// applies when copying claims.
     pub(crate) fn metadata_admin_has_key(&self, key: &str) -> bool {
         metadata_has_key(self.metadata_admin.as_ref(), key)
+    }
+
+    /// True when the identity is known to have been verified at least once (currently verified,
+    /// Native's `first_verified_at`, a historical `verified_at` timestamp, or the Kratos
+    /// `metadata_admin.forseti_ever_verified` marker).
+    pub(crate) fn was_ever_verified(&self) -> bool {
+        if self.ever_verified == Some(true) {
+            return true;
+        }
+        if self
+            .verifiable_addresses
+            .iter()
+            .flatten()
+            .any(|a| a.verified || a.verified_at.is_some())
+        {
+            return true;
+        }
+        self.metadata_admin
+            .as_ref()
+            .and_then(|m| m.get(METADATA_ADMIN_EVER_VERIFIED))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+    }
+
+    /// True when the identity carries the admin-provisioned marker in `metadata_admin`.
+    pub(crate) fn is_admin_provisioned(&self) -> bool {
+        self.metadata_admin
+            .as_ref()
+            .and_then(|m| m.get(METADATA_ADMIN_PROVISIONED))
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
     }
 }
 
@@ -484,6 +608,155 @@ impl Session {
     }
 }
 
+/// Input for creating an identity from the admin surface.
+#[derive(Clone)]
+pub struct AdminCreateIdentity {
+    pub schema_id: String,
+    pub email: String,
+    pub email_verified: bool,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub preferred_language: Option<String>,
+    /// Merged traits JSON object used by Kratos; Native uses the structured fields above.
+    pub traits: Value,
+    /// Optional plaintext initial password. Never logged or echoed.
+    pub password: Option<String>,
+}
+
+impl std::fmt::Debug for AdminCreateIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminCreateIdentity")
+            .field("schema_id", &self.schema_id)
+            .field("email", &self.email)
+            .field("email_verified", &self.email_verified)
+            .field("first_name", &self.first_name)
+            .field("last_name", &self.last_name)
+            .field("preferred_language", &self.preferred_language)
+            .field("traits", &self.traits)
+            .field("password", &self.password.as_ref().map(|_| "[redacted]"))
+            .finish()
+    }
+}
+
+/// Input for updating an identity from the admin surface.
+#[derive(Clone)]
+pub struct AdminUpdateIdentity {
+    pub schema_id: Option<String>,
+    pub email: String,
+    pub email_verified: bool,
+    pub first_name: Option<String>,
+    pub last_name: Option<String>,
+    pub preferred_language: Option<String>,
+    /// Merged traits JSON object used by Kratos; Native uses the structured fields above.
+    pub traits: Value,
+    /// Optional new plaintext password; `None` leaves the current password unchanged.
+    pub new_password: Option<String>,
+}
+
+impl std::fmt::Debug for AdminUpdateIdentity {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AdminUpdateIdentity")
+            .field("schema_id", &self.schema_id)
+            .field("email", &self.email)
+            .field("email_verified", &self.email_verified)
+            .field("first_name", &self.first_name)
+            .field("last_name", &self.last_name)
+            .field("preferred_language", &self.preferred_language)
+            .field("traits", &self.traits)
+            .field(
+                "new_password",
+                &self.new_password.as_ref().map(|_| "[redacted]"),
+            )
+            .finish()
+    }
+}
+
+/// Result of an admin identity update.
+#[derive(Clone, Debug)]
+pub struct AdminUpdateOutcome {
+    pub identity: Identity,
+    /// Whether browser sessions were revoked (relevant when `new_password` was set).
+    pub sessions_revoked: bool,
+    /// True when the profile/password write succeeded on Kratos but a follow-up
+    /// verification-status patch failed after the write had already committed.
+    pub verification_update_failed: bool,
+}
+
+/// Structured validation failures emitted by admin identity create/update flows so the UI
+/// can render them in the operator's locale.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdminValidationError {
+    #[cfg_attr(not(feature = "identity-native"), allow(dead_code))]
+    InvalidEmail,
+    #[cfg_attr(not(feature = "identity-native"), allow(dead_code))]
+    NameTooLong {
+        max: usize,
+    },
+    #[cfg_attr(not(feature = "identity-native"), allow(dead_code))]
+    UnsupportedLanguage(String),
+    PasswordTooShort {
+        min_length: usize,
+        actual_length: usize,
+    },
+    PasswordTooLong {
+        max_length: usize,
+    },
+    PasswordTooSimilar,
+    PasswordBreached,
+}
+
+impl std::fmt::Display for AdminValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidEmail => f.write_str("Enter a valid email address."),
+            Self::NameTooLong { max } => write!(f, "Name must be at most {max} characters."),
+            Self::UnsupportedLanguage(lang) => write!(f, "Unsupported language: {lang}"),
+            Self::PasswordTooShort {
+                min_length,
+                actual_length,
+            } => write!(
+                f,
+                "The password must be at least {min_length} characters long, but got {actual_length}."
+            ),
+            Self::PasswordTooLong { max_length } => write!(
+                f,
+                "The password can not be used because it is longer than {max_length} characters."
+            ),
+            Self::PasswordTooSimilar => {
+                f.write_str("The password can not be used because it is too similar to the identifier.")
+            }
+            Self::PasswordBreached => f.write_str(
+                "The password can not be used because it has been found in data breaches and must no longer be used.",
+            ),
+        }
+    }
+}
+
+/// Typed failure for admin identity create/update calls.
+#[derive(Debug)]
+pub enum AdminIdentityError {
+    EmailTaken,
+    Validation(AdminValidationError),
+    #[cfg_attr(not(feature = "identity-ory"), allow(dead_code))]
+    InvalidInput(String),
+    NotFound,
+    Backend(anyhow::Error),
+}
+
+impl std::fmt::Display for AdminIdentityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            AdminIdentityError::EmailTaken => f.write_str("email address already in use"),
+            AdminIdentityError::Validation(err) => std::fmt::Display::fmt(err, f),
+            AdminIdentityError::InvalidInput(msg) => f.write_str(msg),
+            AdminIdentityError::NotFound => f.write_str("identity not found"),
+            AdminIdentityError::Backend(e) => write!(f, "{e:#}"),
+        }
+    }
+}
+
+impl std::error::Error for AdminIdentityError {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -509,5 +782,90 @@ mod tests {
             .with_timezone(&chrono::Utc);
         assert!(session_created("2026-09-29T11:30:00Z").is_new_account(now));
         assert!(!session_created("2026-09-29T10:00:00Z").is_new_account(now));
+    }
+
+    #[test]
+    fn resolve_local_ref_bounds_cycles_and_refuses_subresource_id_jumps() {
+        let valid = serde_json::json!({
+            "$id": "https://example.org/root",
+            "definitions": {
+                "a": { "$ref": "#/definitions/b" },
+                "b": { "type": "string" }
+            },
+            "properties": { "x": { "$ref": "#/definitions/a" } }
+        });
+        assert_eq!(
+            resolve_local_ref(&valid, &valid["properties"]["x"]),
+            Some(&serde_json::json!({ "type": "string" }))
+        );
+
+        let cyclic = serde_json::json!({
+            "definitions": {
+                "a": { "$ref": "#/definitions/b" },
+                "b": { "$ref": "#/definitions/a" }
+            }
+        });
+        assert_eq!(
+            resolve_local_ref(&cyclic, &cyclic["definitions"]["a"]),
+            None
+        );
+
+        let nested_id = serde_json::json!({
+            "$id": "https://example.org/outer",
+            "definitions": {
+                "inner": { "$id": "inner", "target": { "type": "string" } }
+            },
+            "properties": { "x": { "$ref": "#/definitions/inner/target" } }
+        });
+        assert_eq!(
+            resolve_local_ref(&nested_id, &nested_id["properties"]["x"]),
+            None
+        );
+
+        let external_or_encoded = serde_json::json!({
+            "properties": {
+                "ext": { "$ref": "https://example.org/other.json#/a" },
+                "enc": { "$ref": "#/definitions/foo%20bar" }
+            }
+        });
+        assert_eq!(
+            resolve_local_ref(
+                &external_or_encoded,
+                &external_or_encoded["properties"]["ext"]
+            ),
+            None
+        );
+        assert_eq!(
+            resolve_local_ref(
+                &external_or_encoded,
+                &external_or_encoded["properties"]["enc"]
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn schema_has_composition_keywords_detects_composed_nodes() {
+        assert!(!schema_has_composition_keywords(
+            &serde_json::json!({ "type": "object", "properties": {} })
+        ));
+        for kw in [
+            "oneOf",
+            "anyOf",
+            "allOf",
+            "if",
+            "patternProperties",
+            "$dynamicRef",
+            "$recursiveRef",
+            "dependencies",
+            "dependentSchemas",
+        ] {
+            let mut obj = serde_json::Map::new();
+            obj.insert(kw.to_string(), serde_json::json!([]));
+            assert!(
+                schema_has_composition_keywords(&Value::Object(obj)),
+                "expected {kw} to be detected"
+            );
+        }
     }
 }

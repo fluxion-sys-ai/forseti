@@ -3,12 +3,16 @@
 {% block admin_title %}{{ chrome.t("admin-identities-page-title") }}{% endblock %}
 
 {% block admin_content %}
-  <header class="mt-2 mb-stack-lg">
-    <h1 class="font-headline-lg-mobile md:font-headline-lg text-headline-lg-mobile md:text-headline-lg text-on-surface">
-      {{ chrome.t("admin-identities-page-title") }}
-    </h1>
-    <p class="font-body-md text-body-md text-on-surface-variant mt-1">{{ chrome.t("admin-identities-subtitle") }}</p>
-  </header>
+  <div class="flex items-center justify-between mt-2 mb-stack-lg">
+    <div>
+      <h1 class="font-headline-lg-mobile md:font-headline-lg text-headline-lg-mobile md:text-headline-lg text-on-surface">
+        {{ chrome.t("admin-identities-page-title") }}
+      </h1>
+      <p class="font-body-md text-body-md text-on-surface-variant mt-1">{{ chrome.t("admin-identities-subtitle") }}</p>
+    </div>
+    <a href="/admin/identities/new"
+       class="bg-primary text-on-primary font-label-md text-label-md font-bold px-4 py-2 rounded-lg hover:opacity-90 transition-opacity">{{ chrome.t("admin-identities-action-new") }}</a>
+  </div>
 
   <form method="GET"
         action="/admin/identities"

@@ -137,6 +137,47 @@ pub(super) fn has_method(row: &SessionRow, method: &str) -> bool {
     parse_methods(&row.methods).is_ok_and(|methods| methods.iter().any(|m| m.method == method))
 }
 
+/// Project a [`SessionRow`]'s AAL and authentication methods into a lightweight [`Session`] so
+/// the shared assurance helpers in `crate::backend::identity` are the single source of truth.
+fn assurance_view(row: &SessionRow) -> Option<Session> {
+    let aal = parse_aal(&row.aal).ok()?;
+    let methods = parse_methods(&row.methods)
+        .ok()?
+        .into_iter()
+        .map(|m| {
+            Some(AuthMethod {
+                aal: Some(parse_aal(&m.aal).ok()?),
+                completed_at: Some(m.completed_at),
+                method: Some(m.method),
+                provider: m.provider,
+                ..AuthMethod::default()
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(Session {
+        authenticator_assurance_level: Some(aal),
+        authentication_methods: Some(methods),
+        ..Session::default()
+    })
+}
+
+/// Whether `[auth].session_assurance_policy` requires `row` to step up to AAL2.
+/// Fails closed (`true`) on an unreadable session row whenever a non-default policy is active.
+pub(super) fn requires_second_factor_step_up(
+    row: &SessionRow,
+    policy: crate::config::SessionAssurancePolicy,
+) -> bool {
+    if policy == crate::config::SessionAssurancePolicy::Default {
+        return false;
+    }
+    assurance_view(row).is_none_or(|s| s.requires_second_factor_step_up(policy))
+}
+
+/// True when `row`'s latest authentication method is an account recovery flow.
+pub(super) fn is_recovery_session(row: &SessionRow) -> bool {
+    assurance_view(row).is_some_and(|s| s.is_recovery_session())
+}
+
 /// Whether an organization's identity provider is all that vouches for the session: a `saml`
 /// entry and no other AAL1 entry. `true` for an unreadable method list.
 pub(super) fn saml_only(row: &SessionRow) -> bool {
@@ -518,8 +559,15 @@ async fn load_with_identity(
 }
 
 /// Kratos's whoami under `highest_available`: a session of an identity with TOTP or a security
-/// key needs AAL2.
-pub(super) async fn whoami(db: &DbPool, token: &str) -> Result<WhoamiOutcome> {
+/// key needs AAL2. When `[auth].session_assurance_policy` is active, a Passkey AAL1 session is
+/// returned as `Ok` (still reporting genuine `aal1`, never spoofed as `aal2`) so normal portal
+/// and OAuth routes can accept it directly while `/admin/*`, `acr_values=aal2`, and settings
+/// continue enforcing genuine `aal2`.
+pub(super) async fn whoami(
+    db: &DbPool,
+    token: &str,
+    policy: crate::config::SessionAssurancePolicy,
+) -> Result<WhoamiOutcome> {
     let found = load_with_identity(db, By::TokenHash(codes::session_token_hash(token))).await?;
     let now = crate::db::now_rfc3339();
     let Some((session, identity, creds)) = found else {
@@ -538,17 +586,20 @@ pub(super) async fn whoami(db: &DbPool, token: &str) -> Result<WhoamiOutcome> {
     let aal2_available = creds
         .iter()
         .any(|c| matches!(c.kind.as_str(), "totp" | "webauthn"));
-    if aal2_available && aal < Aal::Aal2 {
-        return Ok(WhoamiOutcome::InsufficientAal);
-    }
     let id = session.id.clone();
-    match to_session(session, Some(identity), creds, &now) {
-        Ok(session) => Ok(WhoamiOutcome::Ok(Box::new(session))),
+    let built = match to_session(session, Some(identity), creds, &now) {
+        Ok(session) => session,
         Err(e) => {
             tracing::error!(error = %e, session_id = %id, "session is unreadable; treated as signed out");
-            Ok(WhoamiOutcome::None)
+            return Ok(WhoamiOutcome::None);
         }
+    };
+    let passkey_allowed_by_policy = policy != crate::config::SessionAssurancePolicy::Default
+        && built.latest_auth_method() == Some("passkey");
+    if aal2_available && aal < Aal::Aal2 && !passkey_allowed_by_policy {
+        return Ok(WhoamiOutcome::InsufficientAal);
     }
+    Ok(WhoamiOutcome::Ok(Box::new(built)))
 }
 
 /// `rows` as sessions, leaving out (and logging) any row that does not read.
@@ -1580,7 +1631,9 @@ mod tests {
         add_credential(&db, &id, "password").await;
         let token = sign_in(&backend, &id).await.token;
         assert!(matches!(
-            super::whoami(&db, &token).await.unwrap(),
+            super::whoami(&db, &token, crate::config::SessionAssurancePolicy::Default)
+                .await
+                .unwrap(),
             WhoamiOutcome::Ok(_)
         ));
     }
@@ -2233,5 +2286,113 @@ mod tests {
         let again = stepped(&stored, "totp", None, Aal::Aal1).unwrap();
         assert_eq!(again.aal, "aal2", "the AAL never drops");
         assert_eq!(parse_methods(&again.methods).unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn whoami_allows_passkey_aal1_when_policy_active_even_with_totp_enrolled() {
+        use crate::config::{AppConfig, SessionAssurancePolicy};
+
+        let db = crate::db::test_pool().await;
+        let id = identity(&db, "pk-totp@x.test").await;
+        add_credential(&db, &id, "password").await;
+        add_credential(&db, &id, "totp").await;
+        store::keys::plant(&db, &id, store::keys::KeyKind::Passkey).await;
+
+        let default_backend = NativeBackend::for_test(&db);
+        let mut policy_cfg = AppConfig::test_fixture();
+        policy_cfg.auth.session_assurance_policy =
+            SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let policy_backend = NativeBackend::new(
+            &policy_cfg,
+            &db,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+
+        let pk = policy_backend
+            .issue_session(
+                &id,
+                "passkey",
+                None,
+                Aal::Aal1,
+                Device {
+                    ip: None,
+                    user_agent: None,
+                },
+            )
+            .await
+            .unwrap();
+        let pw = policy_backend
+            .issue_session(
+                &id,
+                "password",
+                None,
+                Aal::Aal1,
+                Device {
+                    ip: None,
+                    user_agent: None,
+                },
+            )
+            .await
+            .unwrap();
+
+        // Default policy retains highest_available (both AAL1 sessions return InsufficientAal).
+        assert!(matches!(
+            whoami(&default_backend, &pk.token).await,
+            WhoamiOutcome::InsufficientAal
+        ));
+
+        // Active policy returns Ok(aal1) for Passkey AAL1 (never spoofing AAL2) and keeps InsufficientAal for password.
+        let WhoamiOutcome::Ok(pk_session) = whoami(&policy_backend, &pk.token).await else {
+            panic!("expected Passkey AAL1 session to pass whoami under active policy");
+        };
+        assert!(!pk_session.satisfies_aal2());
+        assert_eq!(pk_session.aal_string(), "aal1");
+        assert!(
+            !pk_session.requires_second_factor_step_up(
+                SessionAssurancePolicy::PasswordRequiresSecondFactor
+            )
+        );
+        assert!(matches!(
+            whoami(&policy_backend, &pw.token).await,
+            WhoamiOutcome::InsufficientAal
+        ));
+
+        // Malformed SessionRow (`aal` or `methods`) fails closed under a non-default policy.
+        let bad_aal = SessionRow {
+            id: "s-bad-aal".into(),
+            identity_id: id.clone(),
+            token_hash: String::new(),
+            aal: "aal99".into(),
+            methods: r#"[{"method":"passkey","aal":"aal1","completed_at":"2026-01-01T00:00:00Z"}]"#
+                .into(),
+            authenticated_at: "2026-01-01T00:00:00Z".into(),
+            issued_at: "2026-01-01T00:00:00Z".into(),
+            expires_at: "2099-01-01T00:00:00Z".into(),
+            revoked_at: None,
+            ip_address: None,
+            user_agent: None,
+        };
+        assert!(!requires_second_factor_step_up(
+            &bad_aal,
+            SessionAssurancePolicy::Default
+        ));
+        assert!(requires_second_factor_step_up(
+            &bad_aal,
+            SessionAssurancePolicy::PasswordRequiresSecondFactor
+        ));
+        assert!(requires_second_factor_step_up(
+            &bad_aal,
+            SessionAssurancePolicy::PasskeyOrAal2
+        ));
+        let bad_methods = SessionRow {
+            id: "s-bad-methods".into(),
+            aal: "aal1".into(),
+            methods: "{not-json".into(),
+            ..bad_aal
+        };
+        assert!(requires_second_factor_step_up(
+            &bad_methods,
+            SessionAssurancePolicy::PasswordRequiresSecondFactor
+        ));
     }
 }

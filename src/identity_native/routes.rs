@@ -22,7 +22,7 @@ use super::{RequestMeta, errors};
 use crate::audit::AuditCtx;
 use crate::backend::identity::FlowKind;
 use crate::config::AppConfig;
-use crate::extractors::{Csrf, RequireSession};
+use crate::extractors::{Csrf, RequireSettingsSession};
 use crate::page_chrome::ReqLocale;
 use crate::rate_limit;
 use crate::state::AppState;
@@ -391,9 +391,10 @@ struct LandingQuery {
     return_to: Option<String>,
 }
 
-/// `GET /self-service/methods/oidc/link`: the return leg of sign-in-to-link. [`RequireSession`]
-/// sends a browser without a session to sign in and an AAL1 session that needs a second factor
-/// to the step-up, each back here. The pending-link cookie is cleared on every answer.
+/// `GET /self-service/methods/oidc/link`: the return leg of sign-in-to-link.
+/// [`RequireSettingsSession`] sends a browser without a session to sign in and an AAL1 session
+/// that owes a second factor (including Passkey AAL1 on a 2FA-enrolled account) to step-up, each
+/// back here. The pending-link cookie is cleared on every answer.
 #[allow(clippy::too_many_arguments)]
 async fn provider_link(
     State(state): State<AppState>,
@@ -403,7 +404,7 @@ async fn provider_link(
     headers: HeaderMap,
     ReqLocale(locale): ReqLocale,
     audit: AuditCtx,
-    signed_in: RequireSession,
+    signed_in: RequireSettingsSession,
 ) -> Response {
     let req = RequestMeta::new(&state.cfg, locale, &method, &uri, &headers);
     let locale = &req.locale;
@@ -1609,6 +1610,447 @@ mod tests {
         let row = store::row_by_id(&app.db, &identity).await.unwrap().unwrap();
         assert_eq!(row.email, "totp-after@x.test");
         assert!(row.email_verified_at.is_some());
+    }
+
+    #[tokio::test]
+    async fn address_change_verification_enforces_session_assurance_policy_without_totp() {
+        use crate::config::SessionAssurancePolicy;
+        use crate::identity_native::codes::Purpose;
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let app = app_with(cfg.clone()).await;
+        let identity = app.user("pol-before@x.test").await;
+        let (session_id, pw_cookie, token) = app.signed_in(&identity).await;
+        let flow = app
+            .backend
+            .address_change_flow("pol-after@x.test", &identity);
+        let code = app.backend.mailed_code(
+            &flow.row.id,
+            Purpose::Verification,
+            &identity,
+            "pol-after@x.test",
+            &crate::locale::default_locale(),
+        );
+        let writer = store::Writer {
+            identity_id: &identity,
+            session_id: &session_id,
+            verified_only: false,
+        };
+        let change = store::AddressChange {
+            email: "pol-after@x.test".to_string(),
+            verification: flow.row.clone(),
+            code,
+        };
+        assert_eq!(
+            store::update_profile(&app.db, writer, None, None, Some(change))
+                .await
+                .unwrap(),
+            store::ProfileSaved::Saved
+        );
+        let mail = app.backend.mailed("pol-after@x.test").await;
+        let at = mail[0]
+            .body
+            .find("/self-service/verification?flow=")
+            .expect("a link");
+        let link: String = mail[0].body[at..]
+            .chars()
+            .take_while(|c| !c.is_whitespace())
+            .collect();
+        let step_up = crate::auth::aal2_step_up_url(&format!("/verification?flow={}", flow.row.id));
+
+        // Password-only AAL1 (with NO TOTP/WebAuthn enrolled) is blocked on GET detour,
+        // direct `/verification?flow=<id>` UI fetch, and POST submit (all preserving flow id).
+        let resp = app.get(&link, &pw_cookie).await;
+        assert_eq!(location(&resp), step_up);
+        let ui_state = AppState::for_test(cfg, app.db.clone(), app.backend.clone(), &[0x42; 32]);
+        let ui_router = axum::Router::new()
+            .route(
+                "/verification",
+                axum::routing::get(crate::auth::verification::verification),
+            )
+            .with_state(ui_state);
+        let ui_resp = ui_router
+            .oneshot(
+                Request::get(format!("/verification?flow={}", flow.row.id))
+                    .header(header::COOKIE, &pw_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(ui_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&ui_resp), step_up);
+        let submit_uri = format!("/self-service/verification?flow={}", flow.row.id);
+        let body = format!("csrf_token={token}&method=code&code={}", mail[0].code);
+        let resp = app.post(&submit_uri, &pw_cookie, &body).await;
+        assert_eq!(location(&resp), step_up);
+        assert_eq!(
+            store::row_by_id(&app.db, &identity)
+                .await
+                .unwrap()
+                .unwrap()
+                .email,
+            "pol-before@x.test"
+        );
+
+        // Passkey AAL1 completes the address change directly.
+        let pk = app
+            .backend
+            .issue_session(
+                &identity,
+                "passkey",
+                None,
+                Aal::Aal1,
+                session::Device {
+                    ip: None,
+                    user_agent: None,
+                },
+            )
+            .await
+            .unwrap();
+        let pk_cookie = format!("forseti_session={}; forseti_csrf={token}", pk.token);
+        let resp = app.post(&submit_uri, &pk_cookie, &body).await;
+        assert_eq!(
+            location(&resp),
+            format!("/verification?flow={}", flow.row.id)
+        );
+        assert_eq!(
+            store::row_by_id(&app.db, &identity)
+                .await
+                .unwrap()
+                .unwrap()
+                .email,
+            "pol-after@x.test"
+        );
+    }
+
+    #[tokio::test]
+    async fn settings_routes_enforce_session_assurance_policy_escape_hatches() {
+        use crate::config::SessionAssurancePolicy;
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasskeyOrAal2;
+        let app = app_with(cfg.clone()).await;
+        let ui_router = crate::settings::router(&cfg).with_state(AppState::for_test(
+            cfg.clone(),
+            app.db.clone(),
+            app.backend.clone(),
+            &[0x42; 32],
+        ));
+
+        // 1. Password-only AAL1 user with NO strong factors enrolled.
+        let uid = app.user("native-settings@x.test").await;
+        let (_pw_sid, pw_cookie, _pw_csrf) = app.signed_in(&uid).await;
+
+        // `/settings` without `?flow=` -> 303 AAL2 step-up.
+        let resp = ui_router
+            .clone()
+            .oneshot(
+                Request::get("/settings")
+                    .header(header::COOKIE, &pw_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/login?aal=aal2&return_to=%2Fsettings");
+
+        // Init `/settings/2fa` flow via real Native browser init endpoint -> `/settings?flow=<id>`
+        // dispatches to `/settings/2fa?flow=<id>`, and `/settings/2fa` renders 200 OK with passkey
+        // nodes stripped.
+        let init_resp = app
+            .get(
+                "/self-service/settings/browser?return_to=%2Fsettings%2F2fa",
+                &pw_cookie,
+            )
+            .await;
+        assert_eq!(init_resp.status(), StatusCode::SEE_OTHER);
+        let init_loc = location(&init_resp);
+        let flow_id = init_loc
+            .split("flow=")
+            .nth(1)
+            .expect("settings flow id in Location")
+            .to_string();
+        let hub_resp = ui_router
+            .clone()
+            .oneshot(
+                Request::get(format!("/settings?flow={flow_id}"))
+                    .header(header::COOKIE, &pw_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(hub_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&hub_resp), format!("/settings/2fa?flow={flow_id}"));
+
+        let twofa_resp = ui_router
+            .clone()
+            .oneshot(
+                Request::get(format!("/settings/2fa?flow={flow_id}"))
+                    .header(header::COOKIE, &pw_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(twofa_resp.status(), StatusCode::OK);
+        let twofa_body = String::from_utf8_lossy(
+            &axum::body::to_bytes(twofa_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .into_owned();
+        assert!(twofa_body.contains("totp_code"), "{twofa_body}");
+        assert!(
+            twofa_body.contains("webauthn_register_trigger"),
+            "{twofa_body}"
+        );
+        assert!(!twofa_body.contains("passkey_register"), "{twofa_body}");
+        assert!(
+            twofa_body
+                .contains("Set up an authenticator app or security key first to manage passkeys."),
+            "{twofa_body}"
+        );
+        assert!(
+            twofa_body.contains(
+                "Set up an authenticator app or security key first, then you can generate recovery codes."
+            ),
+            "{twofa_body}"
+        );
+        assert!(
+            !twofa_body.contains("Recovery codes are not currently offered by your server."),
+            "{twofa_body}"
+        );
+
+        // Passkey AAL1 (outside the AAL1 enrolment escape hatch) without TOTP/security key
+        // also shows the deferred recovery-codes notice on `identity-native`.
+        let (_pk_sid, pk_cookie, _pk_csrf) = app.signed_in_by(&uid, "passkey", None).await;
+        let pk_init = app
+            .get(
+                "/self-service/settings/browser?return_to=%2Fsettings%2F2fa",
+                &pk_cookie,
+            )
+            .await;
+        assert_eq!(pk_init.status(), StatusCode::SEE_OTHER);
+        let pk_flow_id = location(&pk_init)
+            .split("flow=")
+            .nth(1)
+            .expect("settings flow id in Location")
+            .to_string();
+        let pk_twofa = ui_router
+            .clone()
+            .oneshot(
+                Request::get(format!("/settings/2fa?flow={pk_flow_id}"))
+                    .header(header::COOKIE, &pk_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pk_twofa.status(), StatusCode::OK);
+        let pk_twofa_body = String::from_utf8_lossy(
+            &axum::body::to_bytes(pk_twofa.into_body(), 1024 * 1024)
+                .await
+                .unwrap(),
+        )
+        .into_owned();
+        assert!(
+            pk_twofa_body.contains(
+                "Set up an authenticator app or security key first, then you can generate recovery codes."
+            ),
+            "{pk_twofa_body}"
+        );
+        assert!(
+            !pk_twofa_body.contains("Recovery codes are not currently offered by your server."),
+            "{pk_twofa_body}"
+        );
+
+        // `/settings/password` rejects password-only AAL1.
+        let pw_resp = ui_router
+            .clone()
+            .oneshot(
+                Request::get("/settings/password")
+                    .header(header::COOKIE, &pw_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(pw_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&pw_resp),
+            "/login?aal=aal2&return_to=%2Fsettings%2Fpassword"
+        );
+
+        // 2. `code_recovery` AAL1 with an active recovery-handoff flow renders `/settings/password`
+        //    both before (`show_form`) and after (`success`) submitting a new password.
+        let (rec_sid, rec_cookie, rec_csrf) = app.signed_in_by(&uid, "code_recovery", None).await;
+        let held = session::find_live(&app.db, &rec_sid)
+            .await
+            .unwrap()
+            .unwrap();
+        let meta = crate::identity_native::RequestMeta::fixture();
+        let rec_flow = app
+            .backend
+            .create_settings_flow(
+                &held,
+                None,
+                "/self-service/recovery?flow=r1".into(),
+                true,
+                &meta,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let rec_get = ui_router
+            .clone()
+            .oneshot(
+                Request::get(format!("/settings/password?flow={}", rec_flow.row.id))
+                    .header(header::COOKIE, &rec_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_get.status(), StatusCode::OK);
+        let submit_resp = app
+            .post(
+                &format!("/self-service/settings?flow={}", rec_flow.row.id),
+                &rec_cookie,
+                &format!("csrf_token={rec_csrf}&method=password&password=New-Strong-Pass-9876!"),
+            )
+            .await;
+        assert_eq!(submit_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&submit_resp),
+            format!("/settings?flow={}", rec_flow.row.id)
+        );
+        // After password submit sets `state == "success"`, `/settings?flow=<id>` dispatches to
+        // `/settings/password?flow=<id>`, which completes the recovery hand-off by redirecting
+        // to `/` (never bouncing to `/login?aal=aal2`).
+        let rec_hub_done = ui_router
+            .clone()
+            .oneshot(
+                Request::get(format!("/settings?flow={}", rec_flow.row.id))
+                    .header(header::COOKIE, &rec_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_hub_done.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&rec_hub_done),
+            format!("/settings/password?flow={}", rec_flow.row.id)
+        );
+        let rec_done_get = ui_router
+            .oneshot(
+                Request::get(format!("/settings/password?flow={}", rec_flow.row.id))
+                    .header(header::COOKIE, &rec_cookie)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(rec_done_get.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&rec_done_get), "/");
+    }
+
+    #[tokio::test]
+    async fn passkey_aal1_on_2fa_account_enforces_real_aal2_on_settings_subpages() {
+        use crate::config::SessionAssurancePolicy;
+        use crate::identity_native::test_support::plant_totp;
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let app = app_with(cfg.clone()).await;
+        let uid = app.user("pk-settings-aal2@x.test").await;
+        let _secret = plant_totp(&app.backend, &uid).await;
+
+        let (pk_sid, pk_cookie, _pk_csrf) = app.signed_in_by(&uid, "passkey", None).await;
+
+        // 1. Passkey AAL1 satisfies normal `whoami` (never spoofed as AAL2).
+        let WhoamiOutcome::Ok(sess) = app.backend.whoami(Some(&pk_cookie)).await.unwrap() else {
+            panic!("expected Passkey AAL1 whoami Ok under active policy");
+        };
+        assert_eq!(sess.authenticator_assurance_level, Some(Aal::Aal1));
+        assert_eq!(sess.latest_auth_method(), Some("passkey"));
+        assert!(!sess.satisfies_aal2());
+
+        // 2. Native `init_flow(FlowKind::Settings)` enforces genuine AAL2.
+        let init_resp = app
+            .get(
+                "/self-service/settings/browser?return_to=%2Fsettings%2Fprofile",
+                &pk_cookie,
+            )
+            .await;
+        assert_eq!(init_resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            location(&init_resp),
+            "/login?aal=aal2&return_to=%2Fsettings%2Fprofile"
+        );
+
+        // 3. Even with an existing flow ID, `get_flow(FlowKind::Settings)` returns
+        //    `Privileged(Aal2Required)`, and `fetch_settings_subpage` routes redirect to AAL2.
+        let held = session::find_live(&app.db, &pk_sid).await.unwrap().unwrap();
+        let flow = app
+            .backend
+            .create_settings_flow(
+                &held,
+                Some("/settings/profile"),
+                "/self-service/settings/browser".into(),
+                false,
+                &crate::identity_native::RequestMeta::fixture(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let fetched = app
+            .backend
+            .get_flow(FlowKind::Settings, &flow.row.id, &pk_cookie)
+            .await
+            .unwrap();
+        assert!(matches!(
+            fetched,
+            FlowFetch::PrivilegedRequired(PrivilegedReason::Aal2Required)
+        ));
+
+        let ui_router = crate::settings::router(&cfg).with_state(AppState::for_test(
+            cfg.clone(),
+            app.db.clone(),
+            app.backend.clone(),
+            &[0x42; 32],
+        ));
+        for (uri, expected_return_to) in [
+            (
+                format!("/settings/profile?flow={}", flow.row.id),
+                "http%3A%2F%2Flocalhost%3A3000%2Fsettings%2Fprofile",
+            ),
+            (
+                format!("/settings/account/delete?flow={}", flow.row.id),
+                "http%3A%2F%2Flocalhost%3A3000%2Fsettings%2Faccount%2Fdelete",
+            ),
+        ] {
+            let resp = ui_router
+                .clone()
+                .oneshot(
+                    Request::get(&uri)
+                        .header(header::COOKIE, &pk_cookie)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{uri}");
+            assert_eq!(
+                location(&resp),
+                format!("/login?aal=aal2&return_to={expected_return_to}"),
+                "{uri}"
+            );
+        }
     }
 
     #[cfg(feature = "oauth-ory")]
@@ -5313,6 +5755,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn provider_link_enforces_real_aal2_for_passkey_when_2fa_enrolled() {
+        use crate::config::SessionAssurancePolicy;
+        use crate::identity_native::test_support::{identity_with_password, plant_totp, totp_code};
+
+        let stub = OidcStub::start().await;
+        let mut cfg = stub_cfg(&stub);
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let app = app_with(cfg).await;
+        let identity = identity_with_password(&app.db, "pk-link@x.test", true).await;
+        let secret = plant_totp(&app.backend, &identity).await;
+
+        let (_, cookie, _) =
+            link_started(&app, &stub, "login", "", verified("pk-link@x.test")).await;
+        let pending = pending_of(&cookie);
+        let landing = "/self-service/methods/oidc/link";
+
+        // Fresh Passkey AAL1 session on a TOTP-enrolled account MUST step up to AAL2 before linking.
+        let (_, browser, token) = app.signed_in_by(&identity, "passkey", None).await;
+        let pk_cookies = format!("{browser}; {pending}");
+        let resp = app.get(landing, &pk_cookies).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), crate::auth::aal2_step_up_url(landing));
+        assert!(!clears_link_cookie(&resp));
+        assert!(provider_links(&app, &identity).await.is_empty());
+
+        // Completing TOTP step-up upgrades the session to genuine AAL2 and finishes linking.
+        let resp = app
+            .get(
+                &format!(
+                    "/self-service/login/browser?aal=aal2&return_to={}",
+                    crate::web::urlencode(landing)
+                ),
+                &pk_cookies,
+            )
+            .await;
+        let second = location(&resp)
+            .strip_prefix("/login?flow=")
+            .expect("a second-factor flow")
+            .to_string();
+        let code = totp_code(&secret, crate::identity_native::totp::unix_now());
+        let resp = app
+            .post(
+                &format!("/self-service/login?flow={second}"),
+                &pk_cookies,
+                &format!("csrf_token={token}&method=totp&totp_code={code}"),
+            )
+            .await;
+        assert_eq!(location(&resp), landing);
+        let aal2 = format!(
+            "forseti_session={}; forseti_csrf={token}; {pending}",
+            session_cookie(&resp).unwrap()
+        );
+        let resp = app.get(landing, &aal2).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "/");
+        assert!(clears_link_cookie(&resp));
+        assert_eq!(provider_links(&app, &identity).await.len(), 1);
+    }
+
+    #[tokio::test]
     async fn a_re_authentication_after_the_provider_sign_in_links() {
         use crate::identity_native::test_support::{PASSWORD, identity_with_password};
         let stub = OidcStub::start().await;
@@ -7483,7 +7985,7 @@ mod tests {
         let show = format!("/admin/identities/{target}");
 
         let confirm = body(app.get(&format!("{show}/disable"), &cookie).await).await;
-        assert!(confirm.contains("Forseti browser sessions are revoked"));
+        assert!(confirm.contains("Fluxion browser sessions are revoked"));
         let done = app
             .post(
                 &format!("{show}/disable"),

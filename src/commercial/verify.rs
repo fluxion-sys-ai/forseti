@@ -98,7 +98,7 @@ pub fn user_message(err: &VerifyError) -> &'static str {
             "This license isn't valid for this installation. Double-check you pasted the right key."
         }
         VerifyError::UnsupportedFormat => {
-            "This license key uses an older format that this version of Forseti no longer accepts. Request a new license key."
+            "This license key uses an older format that this version of Fluxion no longer accepts. Request a new license key."
         }
         _ => "We couldn't read that license. Please check it and try again.",
     }

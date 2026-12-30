@@ -76,8 +76,16 @@ pub fn router() -> Router<AppState> {
         )
         // Identities
         .route("/admin/identities", get(identities::list))
+        .route(
+            "/admin/identities/new",
+            get(identities::new).post(identities::create),
+        )
         .route("/admin/identity-picker", get(identities::pick))
         .route("/admin/identities/{id}", get(identities::show))
+        .route(
+            "/admin/identities/{id}/edit",
+            get(identities::edit).post(identities::update),
+        )
         .route(
             "/admin/identities/{id}/recovery",
             post(identities::recovery),

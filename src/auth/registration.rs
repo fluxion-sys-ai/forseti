@@ -67,19 +67,16 @@ pub(crate) async fn registration(
         .prefill_email
         .or_else(|| cookies::read_cookie(&headers, "forseti_prefill_email"));
 
-    // Already-authenticated sessions skip /registration. An InsufficientAal
-    // session routes through /login?aal=aal2 instead of landing on a protected
-    // page (e.g. /admin/*) with an AAL1 session.
-    match session {
-        OptionalSession::Ok { .. } => {
-            let target = safe_return_to(&state.cfg, query.return_to.as_deref().unwrap_or("/"));
-            return Redirect::to(target).into_response();
-        }
-        OptionalSession::InsufficientAal => {
-            let target = safe_return_to(&state.cfg, query.return_to.as_deref().unwrap_or("/"));
-            return Redirect::to(&crate::auth::aal2_step_up_url(target)).into_response();
-        }
-        OptionalSession::None => {}
+    // Already-authenticated sessions skip /registration. Sessions that owe
+    // AAL2 step-up (either InsufficientAal or policy-required) route through
+    // /login?aal=aal2 instead of landing on a protected page with AAL1;
+    // upstream whoami failures render the retryable error boundary.
+    let target = safe_return_to(&state.cfg, query.return_to.as_deref().unwrap_or("/"));
+    if let Some(resp) = session.step_up_or_error(&state, &chrome.locale, "/registration", target) {
+        return resp;
+    }
+    if session.ok().is_some() {
+        return Redirect::to(target).into_response();
     }
 
     let flow_id = query.flow.as_deref();
@@ -492,5 +489,92 @@ mod tests {
         let default_css = chrome().theme_css_root;
         let themed = apply_brand_hint(&db, &brand(), &secret(), &HeaderMap::new(), chrome()).await;
         assert_eq!(themed.theme_css_root, default_css);
+    }
+
+    #[tokio::test]
+    async fn registration_redirects_password_aal1_to_step_up_and_allows_passkey_aal1() {
+        use std::sync::Arc;
+
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode, header};
+        use tower::ServiceExt as _;
+
+        use crate::backend::identity::{Aal, AuthMethod, Identity, Session, WhoamiOutcome};
+        use crate::config::{AppConfig, SessionAssurancePolicy};
+        use crate::orgs::middleware::CachedWhoami;
+        use crate::state::AppState;
+
+        let make_session = |method: &str| {
+            WhoamiOutcome::Ok(Box::new(Session {
+                id: "s1".into(),
+                active: Some(true),
+                authenticator_assurance_level: Some(Aal::Aal1),
+                authentication_methods: Some(vec![AuthMethod {
+                    method: Some(method.into()),
+                    aal: Some(Aal::Aal1),
+                    ..AuthMethod::default()
+                }]),
+                identity: Some(Box::new(Identity {
+                    id: "u1".into(),
+                    schema_id: "default".into(),
+                    traits: Some(serde_json::json!({ "email": "u1@example.com" })),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }))
+        };
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let db = test_pool().await;
+        let identity = crate::backend::build_identity(
+            &cfg,
+            &db,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+        let app = axum::Router::new()
+            .route("/registration", axum::routing::get(super::registration))
+            .with_state(AppState::for_test(cfg, db, identity, &[0x42; 32]));
+
+        let mut req = Request::get("/registration?return_to=%2Fapp")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CachedWhoami(Arc::new(make_session("password"))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fapp"
+        );
+
+        let mut req = Request::get("/registration?return_to=%2Fapp")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CachedWhoami(Arc::new(make_session("passkey"))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers()[header::LOCATION], "/app");
+
+        // Upstream whoami error renders error boundary rather than forwarding to registration init.
+        let mut req = Request::get("/registration?return_to=%2Fapp")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(crate::orgs::middleware::CachedWhoamiError(Arc::new(
+                "kratos admin 500".into(),
+            )));
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::LOCATION).is_none());
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains(r#"href="/registration""#),
+            "{}",
+            String::from_utf8_lossy(&body)
+        );
     }
 }

@@ -1,23 +1,28 @@
 //! Members page — list + role + remove. Includes pending-invites.
 
 use askama::Template;
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{self, AuditCtx, AuditEvent, action, target_kind};
 use crate::audit_metadata;
+use crate::backend::IdentityBackend;
+use crate::backend::identity::{Identity, IdentityState};
 use crate::csrf::CsrfForm;
-use crate::extractors::{Csrf, RequireSession};
+use crate::extractors::{Csrf, RequireSettingsSession};
+use crate::orgs::db::direct::{
+    AddMemberOutcome, DirectMemberTarget, add_member_direct, membership_cleanup_epoch,
+};
 use crate::orgs::{self, MemberWrite, Org, Role};
-use crate::page_chrome::{PageChrome, ThemedChrome};
+use crate::page_chrome::{PageChrome, ReqLocale, ThemedChrome};
 use crate::render::render;
 use crate::state::AppState;
 
 use super::{
-    OrgSlug, SettingsCtx, build_nav, require_org_license, require_org_owner_with_license,
-    resolve_org_or_404, settings_ctx,
+    OrgSlug, SettingsCtx, build_nav, require_org_license, require_org_owner,
+    require_org_owner_with_license, resolve_org_or_404, settings_ctx,
 };
 
 /// External orgs hard-enforce an admins-only member directory (spec §4); any
@@ -73,6 +78,8 @@ struct MembersTemplate {
     invites: Vec<InviteView>,
     is_default: bool,
     is_owner: bool,
+    direct_member_add_enabled: bool,
+    kratos_backend: bool,
     /// Active directory-visibility policy; drives the policy statement shown
     /// to non-owners.
     visibility: String,
@@ -102,7 +109,7 @@ pub(super) async fn members(
     OrgSlug(slug): OrgSlug,
     Query(query): Query<PageQuery>,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -263,6 +270,8 @@ async fn render_members(
         members,
         invites,
         is_owner,
+        direct_member_add_enabled: state.cfg.orgs.direct_member_add_enabled,
+        kratos_backend: cfg!(feature = "identity-ory"),
         visibility,
         profiles_enabled,
         nav,
@@ -277,6 +286,254 @@ async fn render_members(
         axum::http::HeaderValue::from_static("private, no-store"),
     );
     resp
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct AddMemberForm {
+    identifier: String,
+    role: String,
+}
+
+fn has_verified_email(identity: &Identity, email: &str) -> bool {
+    identity
+        .addresses()
+        .unwrap_or_default()
+        .iter()
+        .any(|a| a.via == "email" && a.verified && a.value.to_lowercase() == email)
+}
+
+#[cfg(feature = "identity-native")]
+async fn direct_add_email_identity(
+    state: &AppState,
+    email: &str,
+) -> anyhow::Result<Option<String>> {
+    Ok(state
+        .identity
+        .admin_find_identity_by_email(email)
+        .await?
+        .filter(|(identity, verified)| *verified && !identity.id.is_empty())
+        .map(|(identity, _)| identity.id))
+}
+
+#[cfg(feature = "identity-ory")]
+async fn direct_add_email_identity(
+    state: &AppState,
+    email: &str,
+) -> anyhow::Result<Option<String>> {
+    const LIMIT: i64 = 10;
+    let results = state
+        .identity
+        .list_identities(LIMIT, None, Some(email))
+        .await?;
+    if results.len() >= LIMIT as usize {
+        return Ok(None);
+    }
+    // The credentials index misses SAML JIT accounts. Check the live
+    // identities behind the links: stale links don't own the address.
+    let links = crate::saml::db::identities_for_email(&state.db, email, LIMIT).await?;
+    if links.len() >= LIMIT as usize {
+        return Ok(None);
+    }
+    let linked = state
+        .identity
+        .admin_list_identities_by_ids(links.clone())
+        .await?;
+    let mut ids: Vec<_> = results
+        .into_iter()
+        .chain(linked.into_iter().filter(|id| links.contains(&id.id)))
+        .filter(|id| !id.id.is_empty() && has_verified_email(id, email))
+        .map(|id| id.id)
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    Ok(if ids.len() == 1 { ids.pop() } else { None })
+}
+
+/// The login/step-up redirect returns with GET; never replay the form POST.
+pub(super) async fn members_add_return(OriginalUri(uri): OriginalUri) -> Redirect {
+    // Only registered for the local `/settings/.../members/add` routes.
+    Redirect::to(
+        uri.path()
+            .strip_suffix("/add")
+            .unwrap_or("/settings/organization/members"),
+    )
+}
+
+pub(super) async fn members_add(
+    State(state): State<AppState>,
+    OrgSlug(slug): OrgSlug,
+    sess: RequireSettingsSession,
+    csrf: Csrf,
+    actx: AuditCtx,
+    ReqLocale(locale): ReqLocale,
+    CsrfForm(form): CsrfForm<AddMemberForm>,
+) -> Response {
+    if !state.cfg.orgs.direct_member_add_enabled {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    let target = match resolve_org_or_404(&state, slug.as_deref()).await {
+        Ok(t) => t,
+        Err(r) => return r,
+    };
+    let org_id = &target.org.id;
+    let members_url = format!("{}/members", target.base_path);
+    let actor = &sess.identity_id;
+    let actor_email = &sess.email;
+    if let Err(r) = require_org_owner(&state, actor, org_id).await {
+        return r;
+    }
+    // Named orgs require an active (non-grace) license; Default org is OSS.
+    if org_id != orgs::DEFAULT_ORG_ID {
+        match crate::extractors::gate_orgs_feature_or_upsell(&state, &csrf.0, actor_email) {
+            Ok(crate::commercial::FeatureStatus::Allowed) => {}
+            Ok(_) => {
+                let msg = crate::i18n::lookup(&locale, "org-add-member-license-grace");
+                return state.flash_redirect(&members_url, &msg);
+            }
+            Err(r) => return r,
+        }
+    }
+    let Ok(role) = form.role.parse::<Role>() else {
+        return (StatusCode::BAD_REQUEST, "invalid role").into_response();
+    };
+    let raw = form.identifier.trim();
+    if raw.is_empty() {
+        let msg = crate::i18n::lookup(&locale, "orgs-members-add-empty");
+        return state.flash_redirect(&members_url, &msg);
+    }
+    let email = if crate::format::looks_like_uuid(raw) {
+        None
+    } else {
+        let email = raw.to_lowercase();
+        if !crate::mailer::is_valid_email(&email) {
+            let msg = crate::i18n::lookup(&locale, "orgs-members-add-invalid-identifier");
+            return state.flash_redirect(&members_url, &msg);
+        }
+        Some(email)
+    };
+    if !state.limits.org_member_add.admit(actor) {
+        tracing::warn!(org_id = %org_id, actor = %actor, "direct member add rate-limited");
+        let msg = crate::i18n::lookup(&locale, "orgs-members-add-rate-limited");
+        return state.flash_redirect(&members_url, &msg);
+    }
+    let cleanup_epoch = match membership_cleanup_epoch(&state.db).await {
+        Ok(epoch) => epoch,
+        Err(e) => {
+            tracing::error!(error = ?e, org_id = %org_id, "members_add: membership snapshot failed");
+            let msg = crate::i18n::lookup(&locale, "orgs-members-add-lookup-failed");
+            return state.flash_redirect(&members_url, &msg);
+        }
+    };
+    let identity_id = match email.as_deref() {
+        None => raw.to_ascii_lowercase(),
+        Some(email) => match direct_add_email_identity(&state, email).await {
+            Ok(Some(id)) => id,
+            Ok(None) => {
+                let msg = crate::i18n::lookup(&locale, "orgs-members-add-not-found");
+                return state.flash_redirect(&members_url, &msg);
+            }
+            Err(_) => {
+                // Upstream errors may carry a request URL with the submitted email.
+                tracing::error!(org_id = %org_id, "members_add: identity lookup failed");
+                let msg = crate::i18n::lookup(&locale, "orgs-members-add-lookup-failed");
+                return state.flash_redirect(&members_url, &msg);
+            }
+        },
+    };
+    let identity = match state
+        .identity
+        .admin_get_identity_optional(&identity_id)
+        .await
+    {
+        Ok(Some(identity)) if identity.id == identity_id => identity,
+        Ok(None) => {
+            let msg = crate::i18n::lookup(&locale, "orgs-members-add-not-found");
+            return state.flash_redirect(&members_url, &msg);
+        }
+        _ => {
+            tracing::error!(org_id = %org_id, "members_add: identity recheck failed");
+            let msg = crate::i18n::lookup(&locale, "orgs-members-add-lookup-failed");
+            return state.flash_redirect(&members_url, &msg);
+        }
+    };
+    if email
+        .as_ref()
+        .is_some_and(|email| !has_verified_email(&identity, email))
+    {
+        let msg = crate::i18n::lookup(&locale, "orgs-members-add-not-found");
+        return state.flash_redirect(&members_url, &msg);
+    }
+    if identity.state != Some(IdentityState::Active) {
+        let msg = crate::i18n::lookup(&locale, "orgs-members-add-not-found");
+        return state.flash_redirect(&members_url, &msg);
+    }
+    let primary = identity
+        .traits
+        .as_ref()
+        .and_then(|t| t.get("email"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let operator = state
+        .cfg
+        .admin
+        .is_admin_actor(primary, identity.addresses());
+    match add_member_direct(
+        &state.db,
+        org_id,
+        DirectMemberTarget {
+            id: &identity_id,
+            operator,
+            cleanup_epoch,
+        },
+        role,
+        actor,
+    )
+    .await
+    {
+        Ok(AddMemberOutcome::Added) => {
+            let _ = audit::log(
+                &state.db,
+                AuditEvent::new(action::ORG_MEMBER_ADDED)
+                    .actor_user(actor.as_str(), actor_email.as_str())
+                    .target(target_kind::IDENTITY, identity_id)
+                    .with_ctx(&actx)
+                    .metadata(audit_metadata!(
+                        "org_id" => org_id.as_str(),
+                        "role" => role.as_str(),
+                        "via" => "owner_direct",
+                    )),
+            )
+            .await;
+            Redirect::to(&members_url).into_response()
+        }
+        Ok(AddMemberOutcome::AlreadyMember) => {
+            let msg = crate::i18n::lookup(&locale, "orgs-members-add-already-member");
+            state.flash_redirect(&members_url, &msg)
+        }
+        Ok(AddMemberOutcome::NotOwner) => {
+            (StatusCode::FORBIDDEN, "owner role required").into_response()
+        }
+        Ok(
+            outcome @ (AddMemberOutcome::DefaultPolicy
+            | AddMemberOutcome::StaleIdentityLookup
+            | AddMemberOutcome::DeletionPending),
+        ) => {
+            let key = if outcome == AddMemberOutcome::DefaultPolicy {
+                "orgs-members-add-default-policy"
+            } else {
+                "orgs-members-add-lookup-failed"
+            };
+            let msg = crate::i18n::lookup(&locale, key);
+            state.flash_redirect(&members_url, &msg)
+        }
+        Ok(AddMemberOutcome::OrgGone) => {
+            (StatusCode::NOT_FOUND, "unknown organization").into_response()
+        }
+        Err(e) => {
+            tracing::error!(error = ?e, org_id = %org_id, "add_member_direct failed");
+            (StatusCode::INTERNAL_SERVER_ERROR, "save failed").into_response()
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -317,7 +574,7 @@ pub(super) async fn members_role(
         slug,
         identity_id: target_identity,
     }): Path<MemberTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<RoleForm>,
@@ -364,7 +621,7 @@ pub(super) struct VisibilityForm {
 pub(super) async fn members_visibility(
     State(state): State<AppState>,
     OrgSlug(slug): OrgSlug,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<VisibilityForm>,
@@ -453,7 +710,7 @@ pub(super) async fn members_hidden(
         slug,
         identity_id: target_identity,
     }): Path<MemberTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     actx: AuditCtx,
     CsrfForm(form): CsrfForm<HiddenForm>,
 ) -> Response {
@@ -509,7 +766,7 @@ pub(super) async fn members_remove(
         slug,
         identity_id: target_identity,
     }): Path<MemberTarget>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     _: CsrfForm<crate::csrf::NoPayload>,
@@ -554,331 +811,4 @@ pub(super) async fn members_remove(
 }
 
 #[cfg(test)]
-mod members_page_tests {
-    use axum::http::StatusCode;
-
-    use crate::audit::action;
-    use crate::config::AppConfig;
-    use crate::orgs::test_harness::{Actor, OrgHarness, insert_bulk_members};
-    use crate::orgs::{self, Role};
-
-    #[tokio::test]
-    async fn hiding_yourself_again_writes_no_second_audit_row() {
-        let h = OrgHarness::new().await;
-        orgs::create_org(h.db(), "org-1", "acme", "Acme", None)
-            .await
-            .unwrap();
-        let member = Actor::new("ident-1", "u@acme.test");
-        orgs::db::add_member_race_safe(h.db(), &member.identity_id, "org-1", Role::Member)
-            .await
-            .unwrap();
-        let uri = "/settings/organizations/acme/members/ident-1/hidden";
-        for hidden in ["false", "true", "true", "true", "false", "false"] {
-            let resp = h.post_form(uri, &member, &[("hidden", hidden)]).await;
-            assert_eq!(resp.status, StatusCode::SEE_OTHER, "{}", resp.body);
-        }
-        for act in [
-            action::ORG_MEMBER_DIRECTORY_HIDDEN,
-            action::ORG_MEMBER_DIRECTORY_UNHIDDEN,
-        ] {
-            assert_eq!(h.audit(act).await.len(), 1, "{act}");
-        }
-    }
-
-    #[tokio::test]
-    async fn members_page_two_lists_the_rest() {
-        let h = OrgHarness::new().await;
-        orgs::create_org(h.db(), "org-big", "big", "Big", None)
-            .await
-            .unwrap();
-        insert_bulk_members(h.db(), "org-big", 149).await;
-        let owner = Actor::new("ident-owner", "owner@big.test");
-        orgs::db::add_member_race_safe(h.db(), &owner.identity_id, "org-big", Role::Owner)
-            .await
-            .unwrap();
-        let uri = "/settings/organizations/big/members";
-
-        let first = h.get(uri, &owner).await;
-        assert_eq!(first.status, StatusCode::OK, "{}", first.body);
-        assert!(first.body.contains("/members/bulk-0099/role"));
-        assert!(!first.body.contains("/members/bulk-0100/role"));
-        assert!(first.body.contains("Page 1 of 2"), "{}", first.body);
-        assert!(first.body.contains(&format!("{uri}?page=2\"")));
-
-        let second = h.get(&format!("{uri}?page=2"), &owner).await;
-        assert_eq!(second.status, StatusCode::OK, "{}", second.body);
-        assert!(!second.body.contains("/members/bulk-0099/role"));
-        assert!(second.body.contains("/members/bulk-0100/role"));
-        assert!(second.body.contains("/members/bulk-0148/role"));
-        assert!(second.body.contains("/members/ident-owner/hidden"));
-        assert!(second.body.contains("Page 2 of 2"));
-        assert!(second.body.contains(&format!("{uri}?page=1\"")));
-        assert!(!second.body.contains("?page=3"));
-
-        let clamped = h.get(&format!("{uri}?page=99"), &owner).await;
-        assert!(clamped.body.contains("Page 2 of 2"), "{}", clamped.body);
-        let low = h.get(&format!("{uri}?page=0"), &owner).await;
-        assert!(low.body.contains("Page 1 of 2"), "{}", low.body);
-    }
-
-    async fn acme(h: &OrgHarness) -> Actor {
-        orgs::create_org(h.db(), "acme-id", "acme", "Acme", None)
-            .await
-            .unwrap();
-        let owner = Actor::new("ident-owner", "owner@acme.test");
-        orgs::db::add_member_race_safe(h.db(), &owner.identity_id, "acme-id", Role::Owner)
-            .await
-            .unwrap();
-        owner
-    }
-
-    async fn change(h: &OrgHarness, owner: &Actor, target: &str, verb: &str) -> StatusCode {
-        let uri = format!("/settings/organizations/acme/members/{target}/{verb}");
-        h.post_form(&uri, owner, &[("role", "member")]).await.status
-    }
-
-    async fn member_audit_rows(h: &OrgHarness) -> usize {
-        h.audit(action::ORG_MEMBER_ROLE_CHANGED).await.len()
-            + h.audit(action::ORG_MEMBER_REMOVED).await.len()
-    }
-
-    #[tokio::test]
-    async fn changing_a_non_member_is_a_404_that_leaves_no_trace() {
-        let h = OrgHarness::new().await;
-        let owner = acme(&h).await;
-        for verb in ["role", "remove"] {
-            assert_eq!(
-                change(&h, &owner, "stranger", verb).await,
-                StatusCode::NOT_FOUND,
-                "{verb}"
-            );
-        }
-        assert_eq!(member_audit_rows(&h).await, 0);
-        assert_eq!(
-            orgs::org_role(h.db(), "stranger", orgs::DEFAULT_ORG_ID).await,
-            None
-        );
-    }
-
-    #[tokio::test]
-    async fn the_last_owner_stays_and_a_second_one_can_go() {
-        let h = OrgHarness::new().await;
-        let owner = acme(&h).await;
-        for verb in ["role", "remove"] {
-            assert_eq!(
-                change(&h, &owner, "ident-owner", verb).await,
-                StatusCode::CONFLICT,
-                "{verb}"
-            );
-        }
-        assert_eq!(member_audit_rows(&h).await, 0);
-
-        orgs::db::add_member_race_safe(h.db(), "ident-2", "acme-id", Role::Owner)
-            .await
-            .unwrap();
-        for verb in ["role", "remove"] {
-            assert_eq!(
-                change(&h, &owner, "ident-2", verb).await,
-                StatusCode::SEE_OTHER,
-                "{verb}"
-            );
-        }
-        assert_eq!(member_audit_rows(&h).await, 2);
-        assert_eq!(
-            orgs::org_role(h.db(), "ident-2", orgs::DEFAULT_ORG_ID).await,
-            Some(Role::Member)
-        );
-    }
-
-    #[tokio::test]
-    async fn a_member_change_in_a_deleted_org_is_a_404() {
-        let h = OrgHarness::new().await;
-        let owner = acme(&h).await;
-        orgs::db::add_member_race_safe(h.db(), "ident-2", "acme-id", Role::Member)
-            .await
-            .unwrap();
-        h.lose_orgs_at_the_lock().await;
-        for verb in ["role", "remove"] {
-            assert_eq!(
-                change(&h, &owner, "ident-2", verb).await,
-                StatusCode::NOT_FOUND,
-                "{verb}"
-            );
-        }
-        assert_eq!(member_audit_rows(&h).await, 0);
-    }
-
-    #[tokio::test]
-    async fn a_failed_member_change_is_a_500() {
-        let h = OrgHarness::new().await;
-        let owner = acme(&h).await;
-        orgs::db::add_member_race_safe(h.db(), "ident-2", "acme-id", Role::Member)
-            .await
-            .unwrap();
-        h.sql(
-            "CREATE TRIGGER no_update BEFORE UPDATE ON organization_members \
-             BEGIN SELECT RAISE(ABORT, 'no'); END",
-        )
-        .await;
-        h.sql(
-            "CREATE TRIGGER no_delete BEFORE DELETE ON organization_members \
-             BEGIN SELECT RAISE(ABORT, 'no'); END",
-        )
-        .await;
-        for verb in ["role", "remove"] {
-            assert_eq!(
-                change(&h, &owner, "ident-2", verb).await,
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "{verb}"
-            );
-        }
-        assert_eq!(member_audit_rows(&h).await, 0);
-    }
-
-    #[tokio::test]
-    async fn members_page_shows_an_error_when_the_query_fails() {
-        let mut cfg = AppConfig::test_fixture();
-        cfg.admin.allowed_emails = vec!["admin@forseti.test".into()];
-        let h = OrgHarness::with_config(cfg).await;
-        let mut admin = Actor::new("ident-admin", "admin@forseti.test");
-        admin.aal2 = true;
-        let dropped: anyhow::Result<usize> = async {
-            Ok(crate::db_interact!(h.db(), |conn| {
-                use diesel::RunQueryDsl;
-                diesel::sql_query("DROP TABLE organization_members").execute(conn)
-            })?)
-        }
-        .await;
-        dropped.unwrap();
-
-        let page = h.get("/settings/organization/members", &admin).await;
-        assert_eq!(page.status, StatusCode::OK, "{}", page.body);
-        assert!(
-            page.body.contains("Members could not be loaded"),
-            "{}",
-            page.body
-        );
-    }
-}
-
-#[cfg(test)]
-mod remove_confirm_tests {
-    use askama::Template as _;
-
-    use super::{MemberView, MembersTemplate};
-    use crate::orgs::{self, Org};
-    use crate::page_chrome::PageChrome;
-
-    #[test]
-    fn a_member_email_stays_out_of_the_onsubmit_handler() {
-        let html = MembersTemplate {
-            chrome: PageChrome::from_brand_with_admin(
-                crate::config::AppConfig::test_fixture().brand,
-                String::new(),
-                String::new(),
-                false,
-                "en".parse().unwrap(),
-            ),
-            org: Org {
-                id: "org-acme".into(),
-                slug: "acme".into(),
-                name: "Acme".into(),
-                logo_url: None,
-                support_email: None,
-                created_at: "2026-01-01T00:00:00Z".into(),
-                created_by: None,
-                member_visibility: "all".into(),
-                theme_preset: None,
-                brand_primary: None,
-                brand_on_primary: None,
-                brand_secondary: None,
-                public_login_enabled: 0,
-                has_logo: 0,
-                access_mode: "internal".into(),
-                domain_join_policy: "invite_only".into(),
-            },
-            members: vec![MemberView {
-                identity_id: "ident-member".into(),
-                email: "o'-alert`1`-'@evil.test".into(),
-                display_name: String::new(),
-                role: "member".into(),
-                added_at: String::new(),
-                is_self: false,
-                avatar_url: String::new(),
-                identicon_svg: String::new(),
-                hidden: false,
-            }],
-            invites: Vec::new(),
-            is_default: false,
-            is_owner: true,
-            visibility: "all".into(),
-            profiles_enabled: false,
-            nav: orgs::nav::OrgNav::default(),
-            flash: String::new(),
-            page: 1,
-            pages: 1,
-            total: 1,
-            load_error: false,
-        }
-        .render()
-        .unwrap();
-
-        let handlers: Vec<&str> = html
-            .split("onsubmit=\"")
-            .skip(1)
-            .map(|rest| rest.split('"').next().unwrap())
-            .collect();
-        assert_eq!(handlers, ["return confirm(this.dataset.confirm)"]);
-        assert!(
-            html.contains(r#"data-confirm="Remove o&#39;-alert`1`-&#39;@evil.test?""#),
-            "{html}"
-        );
-    }
-}
-
-#[cfg(test)]
-mod visibility_allowed_tests {
-    use super::visibility_allowed;
-    use crate::orgs::AccessMode;
-    use crate::orgs::visibility::MemberVisibility;
-
-    #[test]
-    fn external_admins_only_allowed() {
-        assert!(visibility_allowed(
-            AccessMode::External,
-            MemberVisibility::AdminsOnly
-        ));
-    }
-
-    #[test]
-    fn external_all_rejected() {
-        assert!(!visibility_allowed(
-            AccessMode::External,
-            MemberVisibility::All
-        ));
-    }
-
-    #[test]
-    fn external_same_group_rejected() {
-        assert!(!visibility_allowed(
-            AccessMode::External,
-            MemberVisibility::SameGroup
-        ));
-    }
-
-    #[test]
-    fn internal_all_allowed() {
-        assert!(visibility_allowed(
-            AccessMode::Internal,
-            MemberVisibility::All
-        ));
-    }
-
-    #[test]
-    fn internal_admins_only_allowed() {
-        assert!(visibility_allowed(
-            AccessMode::Internal,
-            MemberVisibility::AdminsOnly
-        ));
-    }
-}
+mod tests;

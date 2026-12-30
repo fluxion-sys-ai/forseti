@@ -216,7 +216,7 @@ pub(super) fn is_mailable(email: &str) -> bool {
         && crate::mailer::is_valid_email(email)
 }
 
-fn ensure_mailable(email: &str) -> Result<()> {
+pub(super) fn ensure_mailable(email: &str) -> Result<()> {
     if !is_mailable(email) {
         bail!("the address has characters the native identity store does not accept");
     }
@@ -283,6 +283,12 @@ pub(super) fn to_identity(row: IdentityRow, creds: Vec<CredentialSummary>) -> Re
     let has_second_factor = creds
         .iter()
         .any(|c| matches!(c.kind.as_str(), "totp" | "webauthn"));
+    let has_enrolled_strong_factor = creds.iter().any(|c| {
+        matches!(
+            c.kind.as_str(),
+            "totp" | "webauthn" | "lookup_secret" | "passkey"
+        )
+    });
     let has_password = creds.iter().any(|c| c.kind == "password");
     // Kratos identifies password credentials by the lowercased email, second factors by the
     // identity id, oidc by `provider:subject`.
@@ -336,7 +342,9 @@ pub(super) fn to_identity(row: IdentityRow, creds: Vec<CredentialSummary>) -> Re
         // Needs the configured providers; the backend sets it.
         sole_sign_in_is_oidc: None,
         has_second_factor: Some(has_second_factor),
+        has_enrolled_strong_factor: Some(has_enrolled_strong_factor),
         has_password: Some(has_password),
+        ever_verified: Some(row.first_verified_at.is_some()),
         id: row.id,
         created_at: Some(row.created_at),
         updated_at: Some(row.updated_at),
@@ -1151,6 +1159,220 @@ pub(super) async fn list_by_ids(db: &DbPool, ids: Vec<String>) -> Result<Vec<Ide
     with_credentials(db, rows).await
 }
 
+/// Parameters for [`admin_create`] and [`admin_update`].
+pub(super) struct AdminWrite<'a> {
+    pub(super) email: &'a str,
+    pub(super) first_name: Option<&'a str>,
+    pub(super) last_name: Option<&'a str>,
+    pub(super) preferred_language: Option<&'a str>,
+    pub(super) verified: bool,
+    pub(super) password_config: Option<&'a str>,
+}
+
+/// Insert an active identity with optional preferred language and optional password credential
+/// in one transaction; `Ok(None)` when the email address is already taken.
+pub(super) async fn admin_create(db: &DbPool, write: AdminWrite<'_>) -> Result<Option<Identity>> {
+    ensure_mailable(write.email)?;
+    let mut row = unsaved_row(
+        write.email,
+        write.first_name,
+        write.last_name,
+        write.verified,
+    );
+    row.preferred_language = write.preferred_language.map(str::to_string);
+    if !write.verified {
+        row.metadata_admin = Some(
+            serde_json::json!({
+                crate::backend::identity::METADATA_ADMIN_PROVISIONED: true
+            })
+            .to_string(),
+        );
+    }
+    let now = row.created_at.clone();
+    let insert = row.clone();
+    let has_password = write.password_config.is_some();
+    let config = write.password_config.map(str::to_string);
+    let outcome = serialized_txn!(db, (), Taken, |c| {
+        diesel::insert_into(identities::table)
+            .values(&insert)
+            .execute(c)
+            .map_err(|e| match e {
+                DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => Taken::Address,
+                other => Taken::Db(other),
+            })?;
+        if let Some(config) = &config {
+            diesel::insert_into(identity_credentials::table)
+                .values((
+                    identity_credentials::id.eq(uuid::Uuid::new_v4().to_string()),
+                    identity_credentials::identity_id.eq(&insert.id),
+                    identity_credentials::kind.eq("password"),
+                    identity_credentials::config.eq(config),
+                    identity_credentials::version.eq(0),
+                    identity_credentials::created_at.eq(&now),
+                    identity_credentials::updated_at.eq(&now),
+                ))
+                .execute(c)?;
+        }
+        Ok(())
+    });
+    match outcome {
+        Ok(()) => {
+            let creds = if has_password {
+                vec![CredentialSummary {
+                    kind: "password".to_string(),
+                    version: 0,
+                    created_at: row.created_at.clone(),
+                    updated_at: row.updated_at.clone(),
+                    identifiers: Vec::new(),
+                }]
+            } else {
+                Vec::new()
+            };
+            to_identity(row, creds).map(Some)
+        }
+        Err(Taken::Address) => Ok(None),
+        Err(Taken::Db(e)) => Err(e.into()),
+    }
+}
+
+/// Outcome of [`admin_update`].
+pub(super) enum AdminUpdateResult {
+    Updated {
+        row: Box<IdentityRow>,
+        creds: Vec<CredentialSummary>,
+    },
+    EmailTaken,
+    NotFound,
+}
+
+/// Update an identity's email, verification state, profile fields, preferred language, and optional
+/// password credential in one transaction behind `identity_lock`. Changing email drops any pending
+/// self-service verification flows and outstanding codes for the identity; setting a password
+/// clears password failure counts, revokes every live browser session, and retires sign-in/recovery
+/// codes.
+pub(super) async fn admin_update(
+    db: &DbPool,
+    id: &str,
+    write: AdminWrite<'_>,
+) -> Result<AdminUpdateResult> {
+    ensure_mailable(write.email)?;
+    let id = id.to_string();
+    let email = write.email.to_string();
+    let norm = email_norm(&email);
+    let first = write.first_name.map(str::to_string);
+    let last = write.last_name.map(str::to_string);
+    let lang = write.preferred_language.map(str::to_string);
+    let verified = write.verified;
+    let config = write.password_config.map(str::to_string);
+    let now = crate::db::now_rfc3339();
+    let outcome = serialized_txn!(db, AdminUpdateResult, Taken, |c| {
+        identity_lock(id.clone()).execute(c)?;
+        let Some(existing) = identities::table
+            .find(&id)
+            .select(IdentityRow::as_select())
+            .first(c)
+            .optional()?
+        else {
+            return Ok(AdminUpdateResult::NotFound);
+        };
+        let email_changed = norm != existing.email_norm;
+        let new_email_verified_at = if verified {
+            if email_changed {
+                Some(now.clone())
+            } else {
+                existing
+                    .email_verified_at
+                    .clone()
+                    .or_else(|| Some(now.clone()))
+            }
+        } else {
+            None
+        };
+        let new_first_verified_at = if verified {
+            existing
+                .first_verified_at
+                .clone()
+                .or_else(|| Some(now.clone()))
+        } else {
+            existing.first_verified_at.clone()
+        };
+        diesel::update(identities::table.find(&id))
+            .set((
+                identities::email.eq(&email),
+                identities::email_norm.eq(&norm),
+                identities::first_name.eq(&first),
+                identities::last_name.eq(&last),
+                identities::preferred_language.eq(&lang),
+                identities::email_verified_at.eq(&new_email_verified_at),
+                identities::first_verified_at.eq(&new_first_verified_at),
+                identities::updated_at.eq(&now),
+            ))
+            .execute(c)
+            .map_err(|e| match e {
+                DieselError::DatabaseError(DatabaseErrorKind::UniqueViolation, _) => Taken::Address,
+                other => Taken::Db(other),
+            })?;
+        if email_changed {
+            let pending: Vec<String> = identity_flows::table
+                .filter(identity_flows::identity_id.eq(&id))
+                .filter(identity_flows::kind.eq(FlowKind::Verification.path_segment()))
+                .select(identity_flows::id)
+                .load(c)?;
+            diesel::delete(identity_codes::table.filter(identity_codes::flow_id.eq_any(&pending)))
+                .execute(c)?;
+            diesel::delete(identity_flows::table.filter(identity_flows::id.eq_any(&pending)))
+                .execute(c)?;
+            diesel::delete(identity_codes::table.filter(identity_codes::identity_id.eq(&id)))
+                .execute(c)?;
+        }
+        if let Some(config) = &config {
+            let updated_cred = diesel::update(
+                identity_credentials::table
+                    .filter(identity_credentials::identity_id.eq(&id))
+                    .filter(identity_credentials::kind.eq("password")),
+            )
+            .set((
+                identity_credentials::config.eq(config),
+                identity_credentials::version.eq(identity_credentials::version + 1),
+                identity_credentials::updated_at.eq(&now),
+            ))
+            .execute(c)?;
+            if updated_cred == 0 {
+                diesel::insert_into(identity_credentials::table)
+                    .values((
+                        identity_credentials::id.eq(uuid::Uuid::new_v4().to_string()),
+                        identity_credentials::identity_id.eq(&id),
+                        identity_credentials::kind.eq("password"),
+                        identity_credentials::config.eq(config),
+                        identity_credentials::version.eq(0),
+                        identity_credentials::created_at.eq(&now),
+                        identity_credentials::updated_at.eq(&now),
+                    ))
+                    .execute(c)?;
+            }
+            failures::clear_in(c, &id, &[Factor::Password])?;
+            session::revoke_live_in(c, &id, None, &now)?;
+            codes::retire_sign_in_codes(c, &id)?;
+        }
+        let updated: IdentityRow = identities::table
+            .find(&id)
+            .select(IdentityRow::as_select())
+            .first(c)?;
+        let creds = credential_summaries(c, std::slice::from_ref(&id))?
+            .remove(&id)
+            .unwrap_or_default();
+        Ok(AdminUpdateResult::Updated {
+            row: Box::new(updated),
+            creds,
+        })
+    });
+    match outcome {
+        Ok(res) => Ok(res),
+        Err(Taken::Address) => Ok(AdminUpdateResult::EmailTaken),
+        Err(Taken::Db(e)) => Err(e.into()),
+    }
+}
+
 /// Insert an active identity; `Ok(None)` when the address is already taken.
 pub(super) async fn create(
     db: &DbPool,
@@ -1626,7 +1848,16 @@ pub(super) async fn verify_recovered(
                 return Ok(None);
             }
             let old = target.select(IdentityRow::as_select()).first(c)?;
-            if old.first_verified_at.is_some() {
+            let admin_provisioned = old
+                .metadata_admin
+                .as_deref()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok())
+                .and_then(|v| {
+                    v.get(crate::backend::identity::METADATA_ADMIN_PROVISIONED)
+                        .and_then(serde_json::Value::as_bool)
+                })
+                .unwrap_or(false);
+            if old.first_verified_at.is_some() || admin_provisioned {
                 if end_sessions {
                     // A disabled second factor needs an admin to come back (NIST SP 800-63B-4 3.2.2).
                     failures::clear_in(c, &id, &[Factor::Password])?;
@@ -1646,6 +1877,9 @@ pub(super) async fn verify_recovered(
                         identities::email_verified_at.eq(&now),
                         identities::updated_at.eq(&now),
                     ))
+                    .execute(c)?;
+                diesel::update(target.filter(identities::first_verified_at.is_null()))
+                    .set(identities::first_verified_at.eq(&now))
                     .execute(c)?;
                 let row = target.select(IdentityRow::as_select()).first(c)?;
                 return Ok(Some((row, None)));

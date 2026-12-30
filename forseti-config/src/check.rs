@@ -1050,6 +1050,51 @@ pub(crate) fn load_forseti_toml(path: &Path) -> anyhow::Result<DocumentMut> {
     parse_toml(&text).map_err(|e| anyhow::anyhow!("{display}: {e}"))
 }
 
+/// Reconcile Kratos's `session.whoami.required_aal` finding when Forseti's
+/// `[auth].session_assurance_policy` is non-default (`password_requires_second_factor`
+/// or `passkey_or_aal2`): those modes require Kratos `session.whoami.required_aal: aal1`
+/// so Passkey AAL1 sessions can reach Forseti while Forseti enforces `highest_available`
+/// for non-passkey sessions and genuine AAL2 on `/admin/*`, `/settings/*`, and
+/// `acr_values=aal2` OAuth flows.
+pub(crate) fn reconcile_whoami_aal_with_policy(
+    findings: &mut [Finding],
+    kratos: &Value,
+    doc: &DocumentMut,
+) {
+    let policy = doc
+        .get("auth")
+        .and_then(|t| t.as_table_like())
+        .and_then(|t| t.get("session_assurance_policy"))
+        .and_then(|v| v.as_str())
+        .map(str::trim);
+    let non_default_policy = matches!(
+        policy,
+        Some("password_requires_second_factor" | "passkey_or_aal2")
+    );
+    if !non_default_policy {
+        return;
+    }
+    let actual = dig_str(kratos, &["session", "whoami", "required_aal"]);
+    if let Some(f) = findings
+        .iter_mut()
+        .find(|f| f.key == "session.whoami.required_aal")
+    {
+        if actual == Some("aal1") {
+            *f = Finding::ok(
+                "session.whoami.required_aal",
+                "aal1 (enforced by Forseti session_assurance_policy)",
+            );
+        } else {
+            *f = Finding::warn(
+                "session.whoami.required_aal",
+                actual.unwrap_or("<unset>"),
+                "aal1",
+                "Passkey AAL1 sessions on 2FA-enrolled accounts are rejected by Kratos before Forseti can evaluate session_assurance_policy; set aal1 while keeping selfservice.flows.settings.required_aal: highest_available.",
+            );
+        }
+    }
+}
+
 /// Cross-checks kratos.yml's audit `web_hook` bearer token against `config.toml`'s
 /// `[audit].webhook_token` accept list. FAILs on a mismatch (the receiver
 /// will 401 every Kratos event), WARNs when the accept list has more than
@@ -1454,6 +1499,7 @@ fn run_check(
                         .unwrap_or_else(|| Path::new("."));
                     findings.extend(check_oidc_providers(&root, config_dir));
                     if let Some(doc) = &forseti_doc {
+                        reconcile_whoami_aal_with_policy(&mut findings, &root, doc);
                         findings.extend(check_forseti_crosslink(&root, doc));
                     }
                 }
@@ -3478,5 +3524,53 @@ selfservice:
             severity_of(&check_flow_hooks(&yaml(false)), OIDC_REGISTRATION_KEY),
             None
         );
+    }
+
+    #[test]
+    fn whoami_aal1_is_ok_when_forseti_session_assurance_policy_is_non_default() {
+        let kratos = parse("session:\n  whoami:\n    required_aal: aal1\n");
+
+        // Default or missing policy keeps WARN.
+        let mut default_findings = check_kratos(&kratos);
+        reconcile_whoami_aal_with_policy(
+            &mut default_findings,
+            &kratos,
+            &toml_doc("[auth]\nsession_assurance_policy = \"default\"\n"),
+        );
+        assert_eq!(
+            severity_of(&default_findings, "session.whoami.required_aal"),
+            Some(Severity::Warn)
+        );
+
+        // Non-default policies reconcile `aal1` to OK, and WARN on `highest_available` or unset.
+        let kratos_highest = parse("session:\n  whoami:\n    required_aal: highest_available\n");
+        let kratos_unset = parse("session: {}\n");
+        for mode in ["password_requires_second_factor", "passkey_or_aal2"] {
+            let doc = toml_doc(&format!("[auth]\nsession_assurance_policy = \"{mode}\"\n"));
+            let mut findings = check_kratos(&kratos);
+            reconcile_whoami_aal_with_policy(&mut findings, &kratos, &doc);
+            assert_eq!(
+                severity_of(&findings, "session.whoami.required_aal"),
+                Some(Severity::Ok),
+                "{mode}"
+            );
+
+            let mut highest_findings = check_kratos(&kratos_highest);
+            reconcile_whoami_aal_with_policy(&mut highest_findings, &kratos_highest, &doc);
+            assert_eq!(
+                severity_of(&highest_findings, "session.whoami.required_aal"),
+                Some(Severity::Warn),
+                "{mode} highest_available"
+            );
+
+            let mut unset_findings = check_kratos(&kratos_unset);
+            reconcile_whoami_aal_with_policy(&mut unset_findings, &kratos_unset, &doc);
+            let unset_f = unset_findings
+                .iter()
+                .find(|f| f.key == "session.whoami.required_aal")
+                .unwrap();
+            assert_eq!(unset_f.severity, Severity::Warn, "{mode} unset");
+            assert_eq!(unset_f.recommended, "aal1", "{mode} unset recommended");
+        }
     }
 }

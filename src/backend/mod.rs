@@ -14,9 +14,10 @@ use crate::oauth::claims_request::GrantedClaims;
 use crate::secrets::Secrets;
 
 use identity::{
+    AdminCreateIdentity, AdminIdentityError, AdminUpdateIdentity, AdminUpdateOutcome,
     BrowserSession, CourierStatus, FlowFetch, FlowHooks, FlowHooksOutcome, FlowInit, FlowKind,
-    FlowOutcome, Identity, IdentityState, PasswordRemoved, RecoveryCode, SecondFactorsReset,
-    SelfServiceError, Session, SessionOrigin, WhoamiOutcome,
+    FlowOutcome, Identity, IdentitySchemaDoc, IdentityState, PasswordRemoved, RecoveryCode,
+    SecondFactorsReset, SelfServiceError, Session, SessionOrigin, WhoamiOutcome,
 };
 use oauth::{
     ConsentRequest, ConsentSession, DeviceAuthorization, DeviceTokenOutcome, GrantPath,
@@ -175,6 +176,15 @@ pub trait IdentityBackend: Send + Sync + 'static {
         first: &str,
         last: &str,
     ) -> Result<Option<Identity>>;
+    async fn admin_create_identity(
+        &self,
+        input: &AdminCreateIdentity,
+    ) -> std::result::Result<Identity, AdminIdentityError>;
+    async fn admin_update_identity(
+        &self,
+        id: &str,
+        input: &AdminUpdateIdentity,
+    ) -> std::result::Result<AdminUpdateOutcome, AdminIdentityError>;
     async fn admin_set_identity_language(&self, id: &str, lang: &str) -> Result<Identity>;
     async fn admin_update_identity_state(&self, id: &str, state: IdentityState)
     -> Result<Identity>;
@@ -195,6 +205,18 @@ pub trait IdentityBackend: Send + Sync + 'static {
         origin: SessionOrigin<'_>,
     ) -> Result<BrowserSession>;
     async fn list_identity_schemas(&self) -> Result<Vec<String>>;
+    /// Full identity schema documents (id + JSON Schema) for schema-aware admin forms.
+    async fn list_identity_schema_documents(&self) -> Result<Vec<IdentitySchemaDoc>> {
+        Ok(self
+            .list_identity_schemas()
+            .await?
+            .into_iter()
+            .map(|id| IdentitySchemaDoc {
+                id,
+                schema: serde_json::Value::Null,
+            })
+            .collect())
+    }
     /// Whether an organization's identity provider is all that vouches for the session. Kratos keeps
     /// a SAML sign-in as a recovery link's session, so there the answer is always `false`.
     async fn vouched_by_saml_only(&self, _session_id: &str) -> Result<bool> {

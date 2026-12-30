@@ -51,13 +51,14 @@ Indexed on `org_id` and `email`.
 
 Two roles only — `owner` and `member` (`Role` enum, `src/orgs/mod.rs:48-52`), stored as lowercase strings. Role strings round-trip through one vocabulary shared by form parsing, DB storage, and OIDC claim emission (`Role::as_str` / `FromStr`). Unknown strings fail closed — `is_owner_role()` logs a warning and returns `false` (`src/orgs/mod.rs:84-92`), so a constraint bypass can't silently grant owner.
 
-## Membership: the Default floor and the three join doors
+## Membership: the Default floor and organization join paths
 
-Placement is never silent. There are exactly three ways into an org, all explicit, and one auto-managed "floor" org for people who belong to none:
+A user can join by invitation, domain prompt or self-service confirmation. An organization Owner can also add an existing account directly. The auto-managed Default org is the floor for people who belong to none.
 
 1. **Invite** — any org; the accepting identity's matching address must be `verified` (kept as a deliberate control, see [Invites](#invites)).
 2. **Domain auto-join** — internal orgs only, and only when the org set `domain_join_policy = auto_join`; a user with a **verified** address at an ownership-proven domain gets a profile prompt (see [Domain auto-join](#domain-auto-join-prompt-based)).
 3. **Public self-serve** — external orgs only; any user with a **verified** address can self-serve join via `/o/{slug}` → `/join/confirm` (see [Public self-serve join flow](#public-self-serve-join-flow)).
+4. **Owner direct add** — when `[orgs].direct_member_add_enabled` is on, an org Owner can add an active account by an unambiguous verified email match or by its identity UUID. With Kratos, email search covers credential identifiers and current verified SAML links; use the UUID for credentialless accounts without a link. This does not send mail, change existing roles or revoke invitations. Default still enforces the operator/floor rules below.
 
 ### The Default floor
 
@@ -75,17 +76,17 @@ The Tower middleware `auto_join_default_org` (`src/orgs/middleware.rs`) runs on 
 The invariant is maintained by every join and leave path, not just the middleware:
 
 - **Every non-default join** inserts the tenant row and (for non-allowlisted identities only) deletes the Default row in one serialized transaction that holds the org locks below. `join_org_race_safe(db, identity_id, org_id, role, drop_default)` (`src/orgs/db.rs`) does it for the domain-join prompt and `/join/confirm`, and returns `false` without a write when the org is gone. `join_org_with_saml_link` is the same join for a SAML just-in-time identity (`src/saml/flow.rs`), with its `saml_links` row in the transaction. `finalize_invite_txn` does the same for an invite, and `create_org_with_owner` inserts the org, its owner row and the Default change together, so no org exists without an owner.
-- **Genuine single leave** (`members_remove`, `src/orgs/settings_page/members.rs`) re-adds Default as member through `add_default_floor_member_txn` when the identity drops to zero non-default orgs.
+- **Genuine single leave** (`members_remove`, `src/orgs/settings_page/members/mod.rs`) re-adds Default as member through `add_default_floor_member_txn` when the identity drops to zero non-default orgs.
 - **Identity deletion** (`remove_member_everywhere`, `src/orgs/db.rs`, called from `identity::delete::delete_identity`) is *not* a floor transition — it strips all rows and must leave no Default row (re-adding one would recreate a ghost membership for a deleted identity).
 - **Org deletion** (`delete_org`) returns `false` when the org is already gone. It relies on the lazy floor to re-home affected members on their next request after their `floor_seen` entry expires, within 60 s. The same holds for an owner removing a member-less identity from Default.
 
 ### The org lock
 
-Role changes, removals, joins, invite inserts, org deletion and the Default floor insert serialize on the `organizations` row. `org_lock` (`src/orgs/db.rs`) is a no-op `UPDATE` of that row: on Postgres it holds the row lock until the transaction ends, on sqlite `serialized_txn!` already holds the write lock, and on both zero updated rows mean the org is gone. It runs before the transaction reads anything it decides on. A transaction that touches both a tenant org and Default takes the tenant org first (`lock_for_join!`). Never take it together with the native `store::identity_lock`. Three membership writes take no org lock: `remove_member_everywhere` (identity deletion), `promote_default_owner`, and the `add_member_race_safe` insert that makes an operator an owner of Default.
+Role changes, removals, joins, invite inserts, org deletion and the Default floor insert serialize on the `organizations` row. `org_lock` (`src/orgs/db.rs`) is a no-op `UPDATE` of that row: on Postgres it holds the row lock until the transaction ends, on sqlite `serialized_txn!` already holds the write lock, and on both zero updated rows mean the org is gone. It runs before the transaction reads anything it decides on. A transaction that touches both a tenant org and Default takes the tenant org first (`lock_for_join!`). Never take it together with the native `store::identity_lock`. Identity cleanup (`remove_member_everywhere`) takes only the Default lock. It advances a cleanup epoch in the same transaction that removes memberships. Direct adds read that epoch before the identity lookup and compare it under the Default lock before writing. An intervening cleanup forces a retry; no DB lock spans the identity lookup. Before backend deletion, a short transaction under the same lock rechecks the last-owner rule and reserves the identity. Direct adds refuse a reserved actor or recipient. A definitive failure releases just its reservation; successful membership cleanup clears all reservations for the identity. After an ambiguous backend failure or interruption, the reconciler retries membership cleanup only after it confirms the identity is gone. If the identity is still present, the reservation remains; retry the account deletion to resolve it. Enable direct add only after upgrading all account-deletion writers; disable and drain it before rollback. The operator-only `promote_default_owner` and `add_member_race_safe` writes do not take an org lock.
 
 ### Removing members / changing roles
 
-Both live in `src/orgs/settings_page/members.rs`, owner-gated and license-gated. `update_role` and `remove_member` (`src/orgs/db.rs`) take the org lock, check, write, and return a `MemberWrite`:
+Both live in `src/orgs/settings_page/members/mod.rs`, owner-gated and license-gated. `update_role` and `remove_member` (`src/orgs/db.rs`) take the org lock, check, write, and return a `MemberWrite`:
 
 | Outcome | Response |
 |---|---|
@@ -96,7 +97,7 @@ Both live in `src/orgs/settings_page/members.rs`, owner-gated and license-gated.
 
 A removal deletes the member row, the SAML link for that org, the person's team rows in it and the pending invites they sent. A demotion to member deletes only the pending owner invites they sent. The last-owner guard is application-layer, not a DB constraint: nothing stops a direct `DELETE` of the final owner row.
 
-Identity deletion (`identity::delete::delete_identity`, `src/identity/delete.rs`) applies the same guard up front through `orgs_where_sole_owner_with_other_members()` (`src/orgs/db.rs`): the settings page, the admin page, `forseti delete-identity` and `forseti unverified-prune` refuse to delete the sole owner of an org that still has other members, naming the orgs. `forseti delete-identity --force` proceeds anyway; the org is left with no owner and the names land in the output and in the audit row's `orgs_left_without_owner`. A refused prune counts as failed in the run's summary. Email reclaim skips the guard. After the Kratos delete, `remove_member_everywhere()` strips all of the identity's memberships and team memberships, and `identity::pseudonymise::null_references()` deletes the pending invites the identity sent, then sets `organizations.created_by`, `org_teams.created_by`, `organization_members.added_by`, `org_allowed_domains.added_by` and the invite `invited_by`/`accepted_by` columns pointing at it to NULL; the orgs, teams, domains, accepted invites and other members' invites themselves stay. Neither takes the org lock, so on Postgres an invite committed by the same person while the deletion runs can survive it.
+Identity deletion (`identity::delete::delete_identity`, `src/identity/delete.rs`) applies the same guard up front through `orgs_where_sole_owner_with_other_members()` (`src/orgs/db.rs`): the settings page, the admin page, `forseti delete-identity` and `forseti unverified-prune` refuse to delete the sole owner of an org that still has other members, naming the orgs. `forseti delete-identity --force` proceeds anyway; the org is left with no owner and the names land in the output and in the audit row's `orgs_left_without_owner`. A refused prune counts as failed in the run's summary. Email reclaim skips the guard. After the Kratos delete, `remove_member_everywhere()` strips all of the identity's memberships and team memberships, and `identity::pseudonymise::null_references()` deletes the pending invites the identity sent, then sets `organizations.created_by`, `org_teams.created_by`, `organization_members.added_by`, `org_allowed_domains.added_by` and the invite `invited_by`/`accepted_by` columns pointing at it to NULL; the orgs, teams, domains, accepted invites and other members' invites themselves stay. Membership cleanup locks Default; the separate pseudonymisation pass does not take an org lock. On Postgres, an invite committed by the same person while deletion runs can survive the pseudonymisation pass.
 
 ## Active org
 
@@ -296,7 +297,7 @@ Every org carries an `access_mode` column, modelled by the `AccessMode` enum (`s
 
 ### Hard enforcement: `visibility_allowed`
 
-`visibility_allowed(mode, policy)` (`src/orgs/settings_page/members.rs`) is the single predicate gating the member-visibility POST: for `External` orgs, only `admins_only` is accepted; `Internal` orgs accept any policy. It's a pure function, exhaustively unit-tested in-module (`visibility_allowed_tests`). Two audit paths cover this surface:
+`visibility_allowed(mode, policy)` (`src/orgs/settings_page/members/mod.rs`) is the single predicate gating the member-visibility POST: for `External` orgs, only `admins_only` is accepted; `Internal` orgs accept any policy. It's a pure function, exhaustively unit-tested in-module (`visibility_allowed_tests`). Two audit paths cover this surface:
 
 - **Successful change** — `members_visibility` logs `org.visibility_changed` on any accepted policy write (unconditional on mode).
 - **Blocked loosening attempt** — when `visibility_allowed` rejects the requested policy, `members_visibility` logs `org.visibility_changed` at `warning` severity, marked `.failed(...)`, with `attempted_visibility` in the metadata, **before** returning the unchanged `400`. This is a rejected-write audit trail, not a state change.
@@ -362,7 +363,7 @@ The member directory is gated per-org, so a tenant can decide how much its membe
 
 ### Surface 1 — the members page
 
-`render_members` (`src/orgs/settings_page/members.rs`) is a **membership gate + server-side filter**:
+`render_members` (`src/orgs/settings_page/members/mod.rs`) is a **membership gate + server-side filter**:
 
 - **Membership gate** — a signed-in user who is neither a member of the org nor a Forseti admin-at-AAL2 gets a `404` (not 403 — an outsider can't even confirm the org exists). For NON-default orgs the `require_org_license` upsell gate fires *before* this check.
 - **Paging** — `?page=<n>` (clamped to `1..=pages`) selects 100 raw rows via `count_members` and `list_member_profiles(limit, offset)`, ordered by `added_at, identity_id`. A failed query renders `org-members-load-failed` instead of an empty list.

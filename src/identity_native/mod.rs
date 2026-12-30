@@ -63,6 +63,9 @@ pub struct NativeBackend {
     upstream: upstream::Upstream,
     /// `[admin].allowed_emails`; a provider sign-up never creates an identity for one.
     admin: crate::config::AdminConfig,
+    /// `[auth].session_assurance_policy`; governs Passkey AAL1 pass-through in `whoami`
+    /// and AAL1 settings / address-change gates.
+    session_assurance_policy: crate::config::SessionAssurancePolicy,
     /// `None` when `[self].url` is not a secure context; no WebAuthn is offered then.
     webauthn: Option<webauthn_rs::Webauthn>,
     mail_templates: Arc<mail_templates::MailTemplates>,
@@ -153,7 +156,11 @@ impl RequestMeta {
 /// `[brand].name`, or Forseti when it is blank.
 fn site_name(brand: &BrandConfig) -> &str {
     let name = brand.name.trim();
-    if name.is_empty() { "Forseti" } else { name }
+    if name.is_empty() {
+        crate::config::DEFAULT_BRAND_NAME
+    } else {
+        name
+    }
 }
 
 /// `[brand].support_email`, when it is set and not blank.
@@ -295,6 +302,7 @@ impl NativeBackend {
             )
             .expect("[identity].oidc_providers is checked before the backend is built"),
             admin: cfg.admin.clone(),
+            session_assurance_policy: cfg.auth.session_assurance_policy,
             webauthn: webauthn::relying_party(&cfg.self_.url, site_name),
             mail_templates: Arc::new(
                 mail_templates::MailTemplates::load(&cfg.identity, &cfg.brand)

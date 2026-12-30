@@ -46,7 +46,7 @@ settings-profile-public-label-username = ชื่อผู้ใช้
 settings-profile-username-heading = ชื่อผู้ใช้
 settings-profile-username-saved = บันทึกชื่อผู้ใช้แล้ว
 settings-profile-username-save = บันทึกชื่อผู้ใช้
-settings-profile-local-handle-hint = ชื่อนี้ใช้เฉพาะใน Forseti การเปลี่ยนชื่อนี้ไม่มีผลต่อชื่อผู้ใช้ที่แชร์กับแอป คุณเปลี่ยนชื่อใน Forseti ได้ทุก 30 วัน และผู้อื่นไม่สามารถใช้ชื่อที่คุณเลิกใช้แล้ว
+settings-profile-local-handle-hint = ชื่อนี้ใช้เฉพาะใน Fluxion การเปลี่ยนชื่อนี้ไม่มีผลต่อชื่อผู้ใช้ที่แชร์กับแอป คุณเปลี่ยนชื่อใน Fluxion ได้ทุก 30 วัน และผู้อื่นไม่สามารถใช้ชื่อที่คุณเลิกใช้แล้ว
 settings-profile-username-hint = ตัวอักษร ตัวเลข จุด ขีดล่าง และยัติภังค์ แอปที่สร้างบัญชีให้คุณอาจใช้ค่านี้เป็นชื่อผู้ใช้ของคุณที่นั่น เว้นว่างไว้จะไม่มีการแบ่งปันชื่อผู้ใช้ คุณเปลี่ยนได้เพียง 30 วันต่อครั้ง และชื่อผู้ใช้ที่คุณปล่อยไปจะไม่มีใครนำไปใช้ได้
 settings-profile-public-label-bio = ประวัติโดยย่อ
 settings-profile-public-label-location = ตำแหน่งที่ตั้ง
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = บันทึกรหัสเหล่�
 settings-2fa-recovery-save-suffix = เก็บไว้ในที่ปลอดภัย โปรแกรมจัดการรหัสผ่านใช้ได้ดี
 settings-2fa-recovery-save-suffix-once = รหัสจะไม่ถูกแสดงอีก เก็บไว้ในที่ปลอดภัย โปรแกรมจัดการรหัสผ่านใช้ได้ดี
 settings-2fa-recovery-not-offered = เซิร์ฟเวอร์ของคุณไม่ได้เสนอรหัสกู้คืนในขณะนี้
+settings-2fa-recovery-after-2fa = ตั้งค่าแอปยืนยันตัวตนหรือคีย์ความปลอดภัยก่อน แล้วคุณจึงจะสร้างรหัสกู้คืนได้
 settings-2fa-webauthn-heading = กุญแจความปลอดภัยและ passkey
 settings-2fa-webauthn-desc = ใช้กุญแจฮาร์ดแวร์ (YubiKey, Titan) หรือ passkey ระดับแพลตฟอร์ม (Touch ID, Windows Hello) เป็นปัจจัยที่สองของคุณ
 settings-2fa-webauthn-remove-fallback = ลบกุญแจความปลอดภัย
 settings-2fa-webauthn-not-enabled = ผู้ดูแลระบบของคุณไม่ได้เปิดใช้งานการรองรับ passkey
+settings-2fa-webauthn-after-2fa = ตั้งค่าแอปยืนยันตัวตนหรือคีย์ความปลอดภัยก่อนเพื่อจัดการ passkey
 settings-2fa-back = กลับไปยังการตั้งค่า
 
 # หน้าย่อยเซสชัน

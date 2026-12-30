@@ -38,6 +38,19 @@ mod verification;
 pub(super) use completion::BLOCKING_BUDGET;
 #[cfg(test)]
 pub(super) use upstream::link_cookie;
+
+/// Narrow AAL1 settings escape-hatch categories permitted while a session owes
+/// `[auth].session_assurance_policy` step-up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StepUpSettingsAllowance {
+    /// Active post-recovery password reset hand-off (allows `method=password` submit).
+    RecoveryHandoff,
+    /// Read-only view of a just-completed recovery password reset (`state == "success"`)
+    /// so Forseti can follow the post-save redirect instead of bouncing to AAL2.
+    CompletedRecoveryRead,
+    /// First-factor 2FA enrolment on `/settings/2fa` when no strong factor exists yet.
+    FirstFactorEnrolment,
+}
 pub(super) use upstream::{
     CallbackQuery, LINK_PATH, Landing, LinkRefusal, clear_link_cookie, clear_state_cookie,
 };
@@ -385,6 +398,9 @@ pub(super) struct Submission<'a> {
     /// started by a session (refresh and second factor), where it is that session, and for a plain
     /// verification flow when the browser holds one.
     pub(super) session: Option<SessionRow>,
+    /// Pre-validated escape-hatch allowance from [`NativeBackend::check`] for a settings submit
+    /// whose session owes step-up under `[auth].session_assurance_policy`.
+    pub(super) step_up_allowance: Option<StepUpSettingsAllowance>,
     pub(super) device: Device<'a>,
     /// The session token the request's cookie carries, live or not.
     pub(super) session_token: Option<String>,
@@ -522,10 +538,17 @@ pub(super) enum InitOutcome {
     Refused(HookRefusal),
 }
 
+/// A checked flow plus its optional session and settings step-up allowance.
+struct CheckedFlow {
+    flow: FlowRecord,
+    session: Option<SessionRow>,
+    step_up_allowance: Option<StepUpSettingsAllowance>,
+}
+
 /// How a browser's request relates to a stored flow.
 enum Checked {
     /// The flow, and the browser's session where [`Submission::session`] carries one.
-    Ok(Box<(FlowRecord, Option<SessionRow>)>),
+    Ok(Box<CheckedFlow>),
     Missing,
     Expired,
     /// This browser's own flow, unfinished when its lifespan ended; `restart` is the kind to start.
@@ -659,6 +682,17 @@ async fn dispatch(backend: &NativeBackend, kind: FlowKind, s: Submission<'_>) ->
         FlowKind::Login | FlowKind::Registration | FlowKind::Settings
     );
     if upstream_kind && upstream::is_upstream_submit(s.form) {
+        if kind == FlowKind::Settings
+            && s.session
+                .as_ref()
+                .is_some_and(|sess| backend.session_requires_step_up(sess))
+        {
+            return Ok(SubmitOutcome::Redirect {
+                location: crate::auth::aal2_step_up_url("/settings"),
+                set_cookies: Vec::new(),
+            }
+            .into());
+        }
         return Box::pin(upstream::start(backend, kind, s)).await;
     }
     match kind {
@@ -865,9 +899,63 @@ impl NativeBackend {
         rec
     }
 
+    pub(super) fn session_requires_step_up(&self, s: &SessionRow) -> bool {
+        super::session::requires_second_factor_step_up(s, self.session_assurance_policy)
+    }
+
+    /// True when `s` is below genuine AAL2 on an identity that already has a
+    /// second factor enrolled (`highest_available`).
+    fn needs_real_aal2(s: &SessionRow, identity: &Identity) -> bool {
+        Person::of(identity).second_factor() && s.aal != "aal2"
+    }
+
+    /// True when `s` owes AAL2 step-up either under `highest_available` or
+    /// under `[auth].session_assurance_policy`.
+    fn session_owes_aal2(&self, s: &SessionRow, identity: &Identity) -> bool {
+        Self::needs_real_aal2(s, identity) || self.session_requires_step_up(s)
+    }
+
+    pub(super) fn is_two_factor_return_to(&self, target: &str) -> bool {
+        target == "/settings/2fa" || target == format!("{}/settings/2fa", self.self_url)
+    }
+
+    fn settings_may_init_under_step_up(&self, target: &str, identity: &Identity) -> bool {
+        self.is_two_factor_return_to(target) && !identity.has_enrolled_strong_factor()
+    }
+
+    pub(super) fn settings_step_up_allowance(
+        &self,
+        rec: &FlowRecord,
+        s: &SessionRow,
+        identity: &Identity,
+        read_only: bool,
+    ) -> Option<StepUpSettingsAllowance> {
+        if rec.ctx.recovery_handoff && super::session::is_recovery_session(s) {
+            return Some(StepUpSettingsAllowance::RecoveryHandoff);
+        }
+        if read_only
+            && rec.row.state == "success"
+            && crate::flow_json::is_recovery_url(&rec.row.request_url)
+            && super::session::is_recovery_session(s)
+        {
+            return Some(StepUpSettingsAllowance::CompletedRecoveryRead);
+        }
+        if !identity.has_enrolled_strong_factor()
+            && rec
+                .row
+                .return_to
+                .as_deref()
+                .is_some_and(|rt| self.is_two_factor_return_to(rt))
+        {
+            return Some(StepUpSettingsAllowance::FirstFactorEnrolment);
+        }
+        None
+    }
+
     /// Where a mail link to an address change's flow sends the browser first: to sign in when it
     /// holds no live session, to the second factor when its identity has a second factor and the
-    /// session is at AAL1. `None` for every other flow and browser.
+    /// session is at AAL1 (or when `[auth].session_assurance_policy` requires step-up). `None` for
+    /// every other flow and browser.
     pub(super) async fn address_change_detour(
         &self,
         id: &str,
@@ -883,8 +971,7 @@ impl NativeBackend {
             None => Some(sign_in_for(FlowKind::Verification, id)),
             Some((session, identity))
                 if rec.row.identity_id.as_deref() == Some(identity.id.as_str())
-                    && Person::of(&identity).second_factor()
-                    && session.aal != "aal2" =>
+                    && self.session_owes_aal2(&session, &identity) =>
             {
                 Some(step_up_for(FlowKind::Verification, id))
             }
@@ -996,7 +1083,10 @@ impl NativeBackend {
                         crate::web::urlencode(target)
                     )));
                 };
-                if Person::of(identity).second_factor() && s.aal != "aal2" {
+                if Self::needs_real_aal2(s, identity)
+                    || (self.session_requires_step_up(s)
+                        && !self.settings_may_init_under_step_up(target, identity))
+                {
                     return Ok(InitOutcome::Redirect(crate::auth::aal2_step_up_url(target)));
                 }
                 let created = self
@@ -1042,8 +1132,16 @@ impl NativeBackend {
     }
 
     /// The stored flow `id` as the browser holding `cookie` may use it. `adopt` binds an unbound
-    /// flow to this browser; without it an unbound flow is readable by any browser.
-    async fn check(&self, kind: FlowKind, id: &str, cookie: &str, adopt: bool) -> Result<Checked> {
+    /// flow to this browser; `read_only` marks a GET flow fetch (allowing read-only finished
+    /// recovery views without opening mutating callbacks or submits).
+    async fn check(
+        &self,
+        kind: FlowKind,
+        id: &str,
+        cookie: &str,
+        adopt: bool,
+        read_only: bool,
+    ) -> Result<Checked> {
         let Some(mut rec) = self.load_flow(id).await? else {
             return Ok(Checked::Missing);
         };
@@ -1078,10 +1176,22 @@ impl NativeBackend {
                 {
                     return Ok(Checked::Foreign);
                 }
-                if Person::of(&identity).second_factor() && session.aal != "aal2" {
+                if Self::needs_real_aal2(&session, &identity) {
                     return Ok(Checked::Aal2Required);
                 }
-                Ok(Checked::Ok(Box::new((rec, Some(session)))))
+                let step_up_allowance = if self.session_requires_step_up(&session) {
+                    match self.settings_step_up_allowance(&rec, &session, &identity, read_only) {
+                        Some(allowance) => Some(allowance),
+                        None => return Ok(Checked::Aal2Required),
+                    }
+                } else {
+                    None
+                };
+                Ok(Checked::Ok(Box::new(CheckedFlow {
+                    flow: rec,
+                    session: Some(session),
+                    step_up_allowance,
+                })))
             }
             // The code moves the identity to a new address, so only a browser signed in as that
             // identity may use it; the owner of the new address alone must not complete it.
@@ -1092,16 +1202,24 @@ impl NativeBackend {
                 if rec.row.identity_id.as_deref() != Some(identity.id.as_str()) {
                     return Ok(Checked::Foreign);
                 }
-                if Person::of(&identity).second_factor() && session.aal != "aal2" {
+                if self.session_owes_aal2(&session, &identity) {
                     return Ok(Checked::Aal2Required);
                 }
-                Ok(Checked::Ok(Box::new((rec, Some(session)))))
+                Ok(Checked::Ok(Box::new(CheckedFlow {
+                    flow: rec,
+                    session: Some(session),
+                    step_up_allowance: None,
+                })))
             }
             // A provider sign-up's code issues a session, so only the browser that started it may
             // use its flow.
             FlowKind::Verification if rec.ctx.upstream.is_some() => {
                 if self.binding_matches(&rec, cookie) {
-                    Ok(Checked::Ok(Box::new((rec, None))))
+                    Ok(Checked::Ok(Box::new(CheckedFlow {
+                        flow: rec,
+                        session: None,
+                        step_up_allowance: None,
+                    })))
                 } else {
                     Ok(Checked::Foreign)
                 }
@@ -1110,7 +1228,11 @@ impl NativeBackend {
             // whether a never-verified identity is reset.
             FlowKind::Verification => {
                 let session = self.browser_session(cookie).await?.map(|(s, _)| s);
-                Ok(Checked::Ok(Box::new((rec, session))))
+                Ok(Checked::Ok(Box::new(CheckedFlow {
+                    flow: rec,
+                    session,
+                    step_up_allowance: None,
+                })))
             }
             FlowKind::Login | FlowKind::Registration | FlowKind::Recovery => {
                 if rec.row.state == FINISHED {
@@ -1131,7 +1253,11 @@ impl NativeBackend {
                 }
                 // Refresh and second-factor flows belong to the session that started them.
                 let Some(owner) = rec.row.session_id.clone() else {
-                    return Ok(Checked::Ok(Box::new((rec, None))));
+                    return Ok(Checked::Ok(Box::new(CheckedFlow {
+                        flow: rec,
+                        session: None,
+                        step_up_allowance: None,
+                    })));
                 };
                 let Some((session, identity)) = self.browser_session(cookie).await? else {
                     return Ok(Checked::Expired);
@@ -1141,7 +1267,11 @@ impl NativeBackend {
                 {
                     return Ok(Checked::Foreign);
                 }
-                Ok(Checked::Ok(Box::new((rec, Some(session)))))
+                Ok(Checked::Ok(Box::new(CheckedFlow {
+                    flow: rec,
+                    session: Some(session),
+                    step_up_allowance: None,
+                })))
             }
         }
     }
@@ -1193,8 +1323,8 @@ impl NativeBackend {
         id: &str,
         cookie: &str,
     ) -> Result<Found> {
-        Ok(match self.check(kind, id, cookie, false).await? {
-            Checked::Ok(found) => Found::Ready(Box::new(found.0)),
+        Ok(match self.check(kind, id, cookie, false, true).await? {
+            Checked::Ok(found) => Found::Ready(Box::new(found.flow)),
             Checked::Aal2Required => Found::Aal2Required,
             Checked::TimedOut { return_to, .. } => Found::Gone { return_to },
             Checked::Missing | Checked::Expired | Checked::Foreign | Checked::NoSession => {
@@ -1543,7 +1673,11 @@ impl NativeBackend {
         if kind == FlowKind::Registration && !self.registration_enabled() {
             return Ok(Dispatch::SignIn(errors::url(errors::REGISTRATION_DISABLED)));
         }
-        let (flow, session) = match self.check(kind, id, cookie, csrf_valid).await? {
+        let CheckedFlow {
+            flow,
+            session,
+            step_up_allowance,
+        } = match self.check(kind, id, cookie, csrf_valid, false).await? {
             Checked::Ok(found) => *found,
             Checked::Missing | Checked::Expired => return Ok(Dispatch::Expired),
             Checked::TimedOut { restart, return_to } => {
@@ -1563,6 +1697,7 @@ impl NativeBackend {
             flow,
             form,
             session,
+            step_up_allowance,
             device,
             session_token: self.session_token(cookie),
             req,

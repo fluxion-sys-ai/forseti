@@ -43,7 +43,7 @@ pub(crate) async fn settings_account_export(
         &headers,
         &query,
         SettingsSection::Export,
-        &sess,
+        &sess.session,
         &locale,
     )
     .await

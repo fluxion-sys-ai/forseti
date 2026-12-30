@@ -34,12 +34,13 @@ pub mod event_type {
 pub use jwks::{jwks_endpoint, load_verification_jwks};
 #[cfg(feature = "identity-native")]
 pub(crate) use outbox::{NewHookRow, insert_hook};
+pub(crate) use outbox::{NewOutboxRow, kind, prepare_reserved, state};
 pub use outbox::{
-    OutboxRow, WebhookTarget, abort_event, check_queued_kids, confirm_event, dead_letter_count,
-    discard_dead, enqueue_pending, find_by_id, list_dead, requeue_dead,
+    OutboxRow, WebhookTarget, check_queued_kids, dead_letter_count, discard_dead, find_by_id,
+    list_dead, requeue_dead,
 };
 #[cfg(test)]
-pub(crate) use outbox::{insert_test_hook_row, sqlite_plan};
+pub(crate) use outbox::{confirm_event, enqueue_pending, insert_test_hook_row, sqlite_plan};
 pub use signing::{SetIssuers, SigningKey};
 pub use validate::{guarded_resolver, is_blocked_ip, validate_webhook_url};
 #[cfg(all(test, feature = "identity-native"))]

@@ -170,10 +170,13 @@ async fn settings_hub(
     State(state): State<AppState>,
     Query(query): Query<FlowQuery>,
     headers: HeaderMap,
-    _sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireRawSession,
     banner: crate::handoff::ReferrerBanner,
     themed: ThemedChrome,
 ) -> Response {
+    let needs_step_up = sess
+        .session
+        .requires_second_factor_step_up(state.cfg.auth.session_assurance_policy);
     // Kratos's `selfservice.flows.settings.ui_url` points at `/settings`, so
     // every settings flow lands here with `?flow=<id>`. Inspect the flow's
     // `request_url` to recover the originally-targeted sub-page.
@@ -195,7 +198,25 @@ async fn settings_hub(
             target_section.as_slug(),
             crate::web::urlencode(flow_id)
         );
+        let escape_hatch = matches!(target_section, SettingsSection::TwoFactor)
+            || (matches!(target_section, SettingsSection::Password)
+                && sess.session.is_recovery_session());
+        if needs_step_up && !escape_hatch {
+            return Redirect::to(&crate::auth::aal2_step_up_url(&url)).into_response();
+        }
         return Redirect::to(&url).into_response();
+    }
+
+    if let Err(resp) = crate::extractors::enforce_settings_session(
+        &state,
+        &sess.session,
+        &sess.identity_id,
+        "/settings",
+        &themed.chrome.locale,
+    )
+    .await
+    {
+        return resp;
     }
 
     render(&SettingsHubTemplate {
@@ -271,12 +292,6 @@ pub(crate) enum InlineRenderSection {
 }
 
 impl InlineRenderSection {
-    fn section(self) -> SettingsSection {
-        match self {
-            InlineRenderSection::Profile => SettingsSection::Profile,
-            InlineRenderSection::Password => SettingsSection::Password,
-        }
-    }
     fn group(self) -> &'static str {
         match self {
             InlineRenderSection::Profile => "profile",
@@ -356,7 +371,7 @@ pub(crate) async fn fetch_settings_subpage(
     headers: &HeaderMap,
     query: &FlowQuery,
     section: SettingsSection,
-    sess: &crate::extractors::RequireSession,
+    session: &Session,
     locale: &LanguageIdentifier,
 ) -> SettingsFlowOutcome {
     let cookie = cookies::cookie_header(headers);
@@ -392,7 +407,7 @@ pub(crate) async fn fetch_settings_subpage(
         FlowOutcome::Ready(_)
             if section.is_probe_only()
                 && !recently_authenticated(
-                    &sess.session,
+                    session,
                     chrono::Utc::now(),
                     state.cfg.identity.privileged_window(),
                 ) =>
@@ -403,7 +418,7 @@ pub(crate) async fn fetch_settings_subpage(
             ))
             .into_response())
         }
-        FlowOutcome::Ready(flow) => Ok((sess.session.clone(), flow)),
+        FlowOutcome::Ready(flow) => Ok((session.clone(), flow)),
         FlowOutcome::Privileged(reason) => {
             // The two 403 reasons need different `/login` params: sending
             // `refresh=true` when Kratos wanted `aal=aal2` livelocks the user
@@ -443,33 +458,28 @@ pub(crate) struct ProfileSavedQuery {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(crate) async fn settings_subpage(
+pub(crate) async fn render_settings_subpage(
     state: &AppState,
     headers: &HeaderMap,
     csrf_token: &str,
-    query: &FlowQuery,
     section: InlineRenderSection,
-    sess: &crate::extractors::RequireSession,
+    identity_id: &str,
+    session: Session,
+    flow: Box<Flow>,
     banner: crate::handoff::ReferrerBanner,
     profile_saved: bool,
     username_saved: bool,
     locale: LanguageIdentifier,
 ) -> Response {
-    let (session, flow) =
-        match fetch_settings_subpage(state, headers, query, section.section(), sess, &locale).await
-        {
-            Ok(pair) => pair,
-            Err(resp) => return resp,
-        };
     let memberships = crate::orgs::memberships_or_empty(
-        crate::orgs::list_memberships(&state.db, &sess.identity_id).await,
+        crate::orgs::list_memberships(&state.db, identity_id).await,
     );
     let is_profile = matches!(section, InlineRenderSection::Profile);
     // Load the Forseti-owned fields only for the profile section. The handle
     // is shown regardless of `[profiles].enabled`; the template hides the rest.
     let profile = if is_profile {
         Some(
-            crate::profiles::fetch(&state.db, &sess.identity_id)
+            crate::profiles::fetch(&state.db, identity_id)
                 .await
                 .unwrap_or_default(),
         )
@@ -607,117 +617,4 @@ fn render_settings(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::config::BrandConfig;
-    use askama::Template;
-
-    fn flow_returning_to(path: &str) -> Flow {
-        let return_to =
-            url::form_urlencoded::byte_serialize(format!("http://localhost:3000{path}").as_bytes())
-                .collect::<String>();
-        crate::flow_json::project(&serde_json::json!({
-            "request_url": format!(
-                "http://localhost:4433/self-service/settings/browser?return_to={return_to}"
-            )
-        }))
-    }
-
-    /// Every probe-only section must route its flow back to itself, or the
-    /// privileged gate lands the user on an unrelated page.
-    #[test]
-    fn probe_sections_route_back_to_themselves() {
-        for section in [
-            SettingsSection::Account,
-            SettingsSection::OfflineAccess,
-            SettingsSection::Export,
-        ] {
-            assert!(section.is_probe_only());
-            let routed = settings_section_from_flow(&flow_returning_to(section.path()));
-            assert_eq!(routed.as_slug(), section.as_slug());
-        }
-    }
-
-    fn session_signed_in_at(rfc3339: &str) -> Session {
-        let mut s = Session {
-            id: "sess-1".to_string(),
-            ..Default::default()
-        };
-        s.authenticated_at = Some(rfc3339.to_string());
-        s
-    }
-
-    const WINDOW: chrono::Duration = chrono::Duration::minutes(15);
-
-    fn at(rfc3339: &str) -> chrono::DateTime<chrono::Utc> {
-        chrono::DateTime::parse_from_rfc3339(rfc3339)
-            .unwrap()
-            .with_timezone(&chrono::Utc)
-    }
-
-    #[test]
-    fn sign_in_inside_the_window_is_recent() {
-        let s = session_signed_in_at("2026-01-01T10:00:00Z");
-        assert!(recently_authenticated(
-            &s,
-            at("2026-01-01T10:14:59Z"),
-            WINDOW
-        ));
-    }
-
-    #[test]
-    fn sign_in_outside_the_window_is_not_recent() {
-        let s = session_signed_in_at("2026-01-01T10:00:00Z");
-        assert!(!recently_authenticated(
-            &s,
-            at("2026-01-01T10:15:01Z"),
-            WINDOW
-        ));
-    }
-
-    #[test]
-    fn session_without_a_timestamp_is_not_recent() {
-        let s = Session {
-            id: "sess-1".to_string(),
-            ..Default::default()
-        };
-        assert!(!recently_authenticated(
-            &s,
-            at("2026-01-01T10:00:00Z"),
-            WINDOW
-        ));
-    }
-
-    #[test]
-    #[ignore]
-    fn render_settings_hub_demo() {
-        let brand = BrandConfig {
-            name: "Forseti".to_string(),
-            support_email: None,
-            logo_url: None,
-            consent_intro: String::new(),
-            theme_preset: None,
-            brand_primary: None,
-            brand_on_primary: None,
-            brand_secondary: None,
-            operator_trust_anchor: None,
-        };
-
-        for locale_str in ["en", "de"] {
-            let locale: crate::locale::LanguageIdentifier = locale_str.parse().unwrap();
-            let chrome = PageChrome::from_brand_with_admin(
-                brand.clone(),
-                "maria@example.de".to_string(),
-                "csrf-demo".to_string(),
-                true,
-                locale,
-            );
-            let tmpl = SettingsHubTemplate {
-                chrome,
-                referrer_banner: None,
-            };
-            let html = tmpl.render().unwrap();
-            std::fs::write(format!("demo_settings_{locale_str}.html"), html).unwrap();
-        }
-    }
-}
+mod tests;

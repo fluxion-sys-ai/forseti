@@ -417,7 +417,9 @@ fn fixture_identity(configs: bool) -> Identity {
         ])),
         sole_sign_in_is_oidc: None,
         has_second_factor: None,
+        has_enrolled_strong_factor: None,
         has_password: None,
+        ever_verified: None,
     }
 }
 
@@ -426,6 +428,7 @@ fn fixture_identity(configs: bool) -> Identity {
 fn full_fixture_identity() -> Identity {
     Identity {
         has_second_factor: Some(true),
+        has_enrolled_strong_factor: Some(true),
         has_password: Some(true),
         ..fixture_identity(true)
     }
@@ -679,13 +682,10 @@ async fn get_flow_maps_statuses_per_kind() {
         reply(500, "boom"),
     ])
     .await;
-    let c = crate::ory::KratosBackend {
-        clients: Arc::new(KratosClients::new(
-            &stub.clients.kratos_public.base,
-            &stub.clients.kratos_admin.base,
-        )),
-        https: false,
-    };
+    let c = crate::ory::test_kratos_backend(
+        &stub.clients.kratos_public.base,
+        &stub.clients.kratos_admin.base,
+    );
     assert!(matches!(
         c.resolve_flow(FlowKind::Login, None, "c=1").await,
         FlowOutcome::Init
@@ -1196,7 +1196,7 @@ async fn admin_get_identity_variants_map_404() {
     seen[0].assert("GET", "/adm/admin/identities/a+b", None);
     seen[0].assert_no_body();
     let full = Some(
-        "include_credential=password&include_credential=totp&include_credential=webauthn&include_credential=lookup_secret&include_credential=oidc",
+        "include_credential=password&include_credential=totp&include_credential=webauthn&include_credential=lookup_secret&include_credential=oidc&include_credential=passkey",
     );
     seen[5].assert("GET", "/adm/admin/identities/x", full);
     seen[8].assert("GET", "/adm/admin/identities/x", full);
@@ -1283,13 +1283,10 @@ fn unverified_page(first: usize, count: usize) -> String {
 }
 
 async fn prune_walk(stub: &Stub) -> crate::identity::PruneCandidates {
-    let backend = crate::ory::KratosBackend {
-        clients: Arc::new(KratosClients::new(
-            &stub.clients.kratos_public.base,
-            &stub.clients.kratos_admin.base,
-        )),
-        https: false,
-    };
+    let backend = crate::ory::test_kratos_backend(
+        &stub.clients.kratos_public.base,
+        &stub.clients.kratos_admin.base,
+    );
     let cutoff = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z")
         .unwrap()
         .with_timezone(&chrono::Utc);
@@ -1481,13 +1478,10 @@ async fn delete_identity_and_create_identity() {
             .await
             .is_err()
     );
-    let backend = crate::ory::KratosBackend {
-        clients: Arc::new(KratosClients::new(
-            &stub.clients.kratos_public.base,
-            &stub.clients.kratos_admin.base,
-        )),
-        https: false,
-    };
+    let backend = crate::ory::test_kratos_backend(
+        &stub.clients.kratos_public.base,
+        &stub.clients.kratos_admin.base,
+    );
     assert_eq!(
         crate::ory::create_unverified_test_identity(&backend, "p@x.y")
             .await
@@ -1597,6 +1591,9 @@ async fn schema_documents_follow_relative_next_on_configured_endpoint() {
     let backend = KratosBackend {
         clients: Arc::new(stub.clients),
         https: false,
+        password_min_length: crate::config::IdentityConfig::default().password_min_length,
+        breach_check: None,
+        session_assurance_policy: crate::config::SessionAssurancePolicy::Default,
     };
     backend
         .warn_on_profile_schema_mismatch(&cfg)
@@ -1792,6 +1789,22 @@ fn second_factor_follows_totp_lookup_and_security_keys() {
         Some(false),
         "a passwordless key is no second factor"
     );
+    // Empty credential placeholders (config present but no codes / totp_url) must not mark 2FA enrolled.
+    for (label, creds) in [
+        (
+            "empty lookup_secret",
+            json!({"lookup_secret": {"identifiers": ["t@x.test"], "config": {"recovery_codes": []}}}),
+        ),
+        (
+            "empty totp",
+            json!({"totp": {"identifiers": ["t@x.test"], "config": {}}}),
+        ),
+    ] {
+        let parsed =
+            full_identity(serde_json::from_str::<wire::Identity>(&identity_with(creds)).unwrap());
+        assert_eq!(parsed.has_second_factor, Some(false), "{label}");
+        assert_eq!(parsed.has_enrolled_strong_factor, Some(false), "{label}");
+    }
     assert_eq!(
         Identity::from(
             serde_json::from_str::<wire::Identity>(&identity_with(json!({"totp": id}))).unwrap()
@@ -2288,4 +2301,445 @@ async fn a_failed_second_revoke_is_reported_with_the_removal() {
 fn the_full_identity_lists_its_password() {
     let identity = full_identity(decode::<wire::Identity>(IDENTITY_CREDENTIALS));
     assert!(identity.credentials.unwrap().contains_key("password"));
+}
+
+#[tokio::test]
+async fn admin_create_identity_handles_password_verification_and_errors() {
+    use crate::backend::identity::{AdminCreateIdentity, AdminIdentityError};
+
+    let stub = Stub::new(vec![
+        reply(201, IDENTITY),
+        reply(201, IDENTITY),
+        reply(409, ERROR_CONFLICT),
+        reply(
+            400,
+            r#"{"error":{"code":400,"message":"Bad Request","reason":"traits.username must be at least 3 chars"}}"#,
+        ),
+    ])
+    .await;
+    let c = &stub.clients;
+
+    let with_pw = AdminCreateIdentity {
+        schema_id: "default".into(),
+        email: "new@example.com".into(),
+        email_verified: true,
+        first_name: Some("Ada".into()),
+        last_name: Some("Lovelace".into()),
+        preferred_language: Some("en".into()),
+        traits: serde_json::json!({
+            "email": "new@example.com",
+            "name": {"first": "Ada", "last": "Lovelace"},
+            "preferred_language": "en",
+            "username": "ada"
+        }),
+        password: Some("SuperSecretPassword!99".into()),
+    };
+    assert!(!format!("{with_pw:?}").contains("SuperSecretPassword!99"));
+    assert_eq!(
+        admin_create_identity(c, &with_pw).await.unwrap().id,
+        FULL_ID
+    );
+
+    let without_pw = AdminCreateIdentity {
+        schema_id: "custom".into(),
+        email: "nopw@example.com".into(),
+        email_verified: false,
+        first_name: None,
+        last_name: None,
+        preferred_language: None,
+        traits: serde_json::json!({"email": "nopw@example.com"}),
+        password: None,
+    };
+    admin_create_identity(c, &without_pw).await.unwrap();
+
+    assert!(matches!(
+        admin_create_identity(c, &without_pw).await,
+        Err(AdminIdentityError::EmailTaken)
+    ));
+    match admin_create_identity(c, &without_pw).await {
+        Err(AdminIdentityError::InvalidInput(msg)) => {
+            assert_eq!(msg, "traits.username must be at least 3 chars");
+        }
+        other => panic!("expected InvalidInput, got {other:?}"),
+    }
+
+    let seen = stub.seen();
+    seen[0].assert("POST", "/adm/admin/identities", None);
+    seen[0].assert_json(
+        r#"{"schema_id":"default","metadata_admin":{"forseti_ever_verified":true},"traits":{"email":"new@example.com","name":{"first":"Ada","last":"Lovelace"},"preferred_language":"en","username":"ada"},"verifiable_addresses":[{"status":"completed","value":"new@example.com","verified":true,"via":"email"}],"credentials":{"password":{"config":{"password":"SuperSecretPassword!99"}}}}"#,
+    );
+    seen[1].assert("POST", "/adm/admin/identities", None);
+    seen[1].assert_json(
+        r#"{"schema_id":"custom","metadata_admin":{"forseti_admin_provisioned":true},"traits":{"email":"nopw@example.com"},"verifiable_addresses":[{"status":"pending","value":"nopw@example.com","verified":false,"via":"email"}]}"#,
+    );
+}
+
+#[tokio::test]
+async fn admin_update_identity_round_trips_metadata_patches_verification_and_revokes_sessions() {
+    use crate::backend::identity::{AdminIdentityError, AdminUpdateIdentity};
+
+    let current = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "external_id": "ext-7",
+        "metadata_admin": {"forgejo_aud": "u:1"},
+        "metadata_public": {"tier": "pro"},
+        "traits": {"email": "a@example.com", "username": "alice"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": false, "via": "email", "status": "pending"}]
+    }"#;
+    let after_put_unverified = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "external_id": "ext-7",
+        "metadata_admin": {"forgejo_aud": "u:1"},
+        "metadata_public": {"tier": "pro"},
+        "traits": {"email": "a@example.com", "name": {"first": "Ada"}, "username": "alice", "department": "sec"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": false, "via": "email", "status": "pending"}]
+    }"#;
+    let after_patch_verified = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "external_id": "ext-7",
+        "metadata_admin": {"forgejo_aud": "u:1"},
+        "metadata_public": {"tier": "pro"},
+        "traits": {"email": "a@example.com", "name": {"first": "Ada"}, "username": "alice", "department": "sec"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": true, "via": "email", "status": "completed"}]
+    }"#;
+
+    let stub = Stub::new(vec![
+        // Call 1: update traits + flip verified false -> true (no password)
+        ok(current),
+        ok(after_put_unverified),
+        ok(after_patch_verified),
+        // Call 2: update with password + flip verified (PATCH fails after PUT -> still revokes sessions & succeeds with warning flag)
+        ok(current),
+        ok(after_put_unverified),
+        no_content(),
+        reply(500, "{}"),
+        // Call 3: profile-only edit where PATCH fails after PUT -> reports partial success instead of Err
+        ok(current),
+        ok(after_put_unverified),
+        reply(500, "{}"),
+        // Call 4: password PUT returns 200 with truncated/invalid JSON -> still revokes sessions & recovers via GET
+        ok(current),
+        ok("{truncated"),
+        no_content(),
+        ok(after_put_unverified),
+        ok(after_patch_verified),
+        // Call 5: 404 NotFound
+        reply(404, ERROR_NOT_FOUND),
+    ])
+    .await;
+    let c = &stub.clients;
+
+    let edit_traits = AdminUpdateIdentity {
+        schema_id: None,
+        email: "a@example.com".into(),
+        email_verified: true,
+        first_name: Some("Ada".into()),
+        last_name: None,
+        preferred_language: None,
+        traits: serde_json::json!({
+            "email": "a@example.com",
+            "name": {"first": "Ada"},
+            "username": "alice",
+            "department": "sec"
+        }),
+        new_password: None,
+    };
+    let out1 = admin_update_identity(c, "i1", &edit_traits).await.unwrap();
+    assert!(out1.sessions_revoked);
+    assert!(!out1.verification_update_failed);
+    assert!(out1.identity.verifiable_addresses.as_ref().unwrap()[0].verified);
+
+    let reset_pw = AdminUpdateIdentity {
+        new_password: Some("NewStrongPassword!42".into()),
+        ..edit_traits.clone()
+    };
+    assert!(!format!("{reset_pw:?}").contains("NewStrongPassword!42"));
+    let out2 = admin_update_identity(c, "i1", &reset_pw).await.unwrap();
+    assert!(out2.sessions_revoked);
+    assert!(out2.verification_update_failed);
+
+    let out3 = admin_update_identity(c, "i1", &edit_traits).await.unwrap();
+    assert!(out3.sessions_revoked);
+    assert!(out3.verification_update_failed);
+
+    let out4 = admin_update_identity(c, "i1", &reset_pw).await.unwrap();
+    assert!(out4.sessions_revoked);
+    assert!(!out4.verification_update_failed);
+    assert!(out4.identity.verifiable_addresses.as_ref().unwrap()[0].verified);
+
+    assert!(matches!(
+        admin_update_identity(c, "missing", &reset_pw).await,
+        Err(AdminIdentityError::NotFound)
+    ));
+
+    let seen = stub.seen();
+    // Call 1: GET, PUT (no credentials), PATCH verifiable_addresses
+    seen[0].assert("GET", "/adm/admin/identities/i1", None);
+    seen[1].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[1].assert_json(
+        r#"{"external_id":"ext-7","metadata_admin":{"forgejo_aud":"u:1"},"metadata_public":{"tier":"pro"},"schema_id":"default","state":"active","traits":{"email":"a@example.com","name":{"first":"Ada"},"username":"alice","department":"sec"}}"#,
+    );
+    seen[2].assert("PATCH", "/adm/admin/identities/i1", None);
+    seen[2].assert_json(
+        r#"[{"op":"replace","path":"/verifiable_addresses/0/verified","value":true},{"op":"replace","path":"/verifiable_addresses/0/status","value":"completed"},{"op":"add","path":"/metadata_admin/forseti_ever_verified","value":true}]"#,
+    );
+    // Call 2: GET, PUT with credentials (no pre-PUT revoke), DELETE sessions BEFORE PATCH
+    seen[3].assert("GET", "/adm/admin/identities/i1", None);
+    seen[4].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[4].assert_json(
+        r#"{"external_id":"ext-7","metadata_admin":{"forgejo_aud":"u:1"},"metadata_public":{"tier":"pro"},"schema_id":"default","state":"active","traits":{"email":"a@example.com","name":{"first":"Ada"},"username":"alice","department":"sec"},"credentials":{"password":{"config":{"password":"NewStrongPassword!42"}}}}"#,
+    );
+    seen[5].assert("DELETE", "/adm/admin/identities/i1/sessions", None);
+    seen[6].assert("PATCH", "/adm/admin/identities/i1", None);
+    // Call 3: profile-only GET, PUT, PATCH (500 -> partial success)
+    seen[7].assert("GET", "/adm/admin/identities/i1", None);
+    seen[8].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[9].assert("PATCH", "/adm/admin/identities/i1", None);
+    // Call 4: accepted PUT with decode error still revokes sessions, recovers via GET, and PATCHes
+    seen[10].assert("GET", "/adm/admin/identities/i1", None);
+    seen[11].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[12].assert("DELETE", "/adm/admin/identities/i1/sessions", None);
+    seen[13].assert("GET", "/adm/admin/identities/i1", None);
+    seen[14].assert("PATCH", "/adm/admin/identities/i1", None);
+}
+
+#[tokio::test]
+async fn admin_update_identity_handles_rejected_put_revoke_failure_unmatched_addr_and_unverify_marker()
+ {
+    use crate::backend::identity::{AdminIdentityError, AdminUpdateIdentity};
+
+    let verified_current = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "metadata_admin": {"forgejo_aud": "u:1"},
+        "traits": {"email": "a@example.com"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": true, "via": "email", "status": "completed"}]
+    }"#;
+    let after_put_no_addrs = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "traits": {"email": "a@example.com"},
+        "verifiable_addresses": []
+    }"#;
+    let after_patch_unverified = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "metadata_admin": {"forgejo_aud": "u:1", "forseti_ever_verified": true},
+        "traits": {"email": "a@example.com"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": false, "via": "email", "status": "pending"}]
+    }"#;
+
+    let after_put_renamed_unverified = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "metadata_admin": {"forgejo_aud": "u:1", "forseti_ever_verified": true},
+        "traits": {"email": "renamed@example.com"},
+        "verifiable_addresses": [{"id": "va-2", "value": "renamed@example.com", "verified": false, "via": "email", "status": "pending"}]
+    }"#;
+
+    let unverified_no_meta = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "traits": {"email": "a@example.com"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": false, "via": "email", "status": "pending"}]
+    }"#;
+    let verified_with_new_meta = r#"{
+        "id": "i1",
+        "schema_id": "default",
+        "schema_url": "",
+        "state": "active",
+        "metadata_admin": {"forseti_ever_verified": true},
+        "traits": {"email": "a@example.com"},
+        "verifiable_addresses": [{"id": "va-1", "value": "a@example.com", "verified": true, "via": "email", "status": "completed"}]
+    }"#;
+
+    let stub = Stub::new(vec![
+        // Case 1: rejected PUT (400) with new_password must NOT revoke sessions
+        ok(verified_current),
+        reply(
+            400,
+            r#"{"error":{"code":400,"message":"Bad Request","reason":"additionalProperties not allowed"}}"#,
+        ),
+        // Case 2: rejected PUT (409) with new_password must NOT revoke sessions
+        ok(verified_current),
+        reply(409, ERROR_CONFLICT),
+        // Case 3: post-PUT session revocation fails (500) -> sessions_revoked = false
+        ok(verified_current),
+        ok(verified_current),
+        reply(500, "{}"),
+        // Case 4: email_verified = true when no verifiable_addresses entry matches -> verification_update_failed = true
+        ok(after_put_no_addrs),
+        ok(after_put_no_addrs),
+        // Case 5: unverifying a previously verified identity stamps metadata_admin.forseti_ever_verified = true
+        ok(verified_current),
+        ok(verified_current),
+        ok(after_patch_unverified),
+        // Case 6: changing email of a verified identity with email_verified = true when PATCH fails still preserves forseti_ever_verified = true
+        ok(verified_current),
+        ok(after_put_renamed_unverified),
+        reply(500, "{}"),
+        // Case 7: verifying a never-verified identity with absent metadata_admin creates /metadata_admin with forseti_ever_verified = true atomically in PATCH
+        ok(unverified_no_meta),
+        ok(unverified_no_meta),
+        ok(verified_with_new_meta),
+    ])
+    .await;
+    let c = &stub.clients;
+
+    let with_pw = AdminUpdateIdentity {
+        schema_id: None,
+        email: "a@example.com".into(),
+        email_verified: true,
+        first_name: None,
+        last_name: None,
+        preferred_language: None,
+        traits: serde_json::json!({"email": "a@example.com"}),
+        new_password: Some("AnotherStrongPassword!42".into()),
+    };
+    assert!(matches!(
+        admin_update_identity(c, "i1", &with_pw).await,
+        Err(AdminIdentityError::InvalidInput(_))
+    ));
+    assert!(matches!(
+        admin_update_identity(c, "i1", &with_pw).await,
+        Err(AdminIdentityError::EmailTaken)
+    ));
+
+    let failed_revoke = admin_update_identity(c, "i1", &with_pw).await.unwrap();
+    assert!(!failed_revoke.sessions_revoked);
+    assert!(!failed_revoke.verification_update_failed);
+
+    let no_addr = AdminUpdateIdentity {
+        new_password: None,
+        ..with_pw.clone()
+    };
+    let unmatched = admin_update_identity(c, "i1", &no_addr).await.unwrap();
+    assert!(unmatched.sessions_revoked);
+    assert!(unmatched.verification_update_failed);
+
+    let unverify = AdminUpdateIdentity {
+        email_verified: false,
+        new_password: None,
+        ..with_pw.clone()
+    };
+    let unverified = admin_update_identity(c, "i1", &unverify).await.unwrap();
+    assert!(!unverified.verification_update_failed);
+    assert!(unverified.identity.was_ever_verified());
+
+    let rename_verified = AdminUpdateIdentity {
+        email: "renamed@example.com".into(),
+        email_verified: true,
+        traits: serde_json::json!({"email": "renamed@example.com"}),
+        new_password: None,
+        ..with_pw.clone()
+    };
+    let renamed = admin_update_identity(c, "i1", &rename_verified)
+        .await
+        .unwrap();
+    assert!(renamed.verification_update_failed);
+    assert!(
+        renamed.identity.was_ever_verified(),
+        "established identity must remain ever_verified even when follow-up verification PATCH fails"
+    );
+
+    let first_verify = AdminUpdateIdentity {
+        email_verified: true,
+        new_password: None,
+        ..with_pw
+    };
+    let verified_first = admin_update_identity(c, "i1", &first_verify).await.unwrap();
+    assert!(!verified_first.verification_update_failed);
+    assert!(verified_first.identity.was_ever_verified());
+
+    let seen = stub.seen();
+    // Cases 1 & 2: only GET + PUT each, zero DELETE /sessions
+    seen[0].assert("GET", "/adm/admin/identities/i1", None);
+    seen[1].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[2].assert("GET", "/adm/admin/identities/i1", None);
+    seen[3].assert("PUT", "/adm/admin/identities/i1", None);
+    // Case 3: GET, PUT, failed post-PUT DELETE /sessions
+    seen[4].assert("GET", "/adm/admin/identities/i1", None);
+    seen[5].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[6].assert("DELETE", "/adm/admin/identities/i1/sessions", None);
+    // Case 4: GET, PUT (no PATCH because no matching verifiable address)
+    seen[7].assert("GET", "/adm/admin/identities/i1", None);
+    seen[8].assert("PUT", "/adm/admin/identities/i1", None);
+    // Case 5: GET, PUT stamps forseti_ever_verified while preserving existing metadata_admin keys, PATCH unverified
+    seen[9].assert("GET", "/adm/admin/identities/i1", None);
+    seen[10].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[10].assert_json(
+        r#"{"metadata_admin":{"forgejo_aud":"u:1","forseti_ever_verified":true},"schema_id":"default","state":"active","traits":{"email":"a@example.com"}}"#,
+    );
+    seen[11].assert("PATCH", "/adm/admin/identities/i1", None);
+    // Case 6: GET, PUT stamps forseti_ever_verified atomically even when email_verified = true, PATCH fails
+    seen[12].assert("GET", "/adm/admin/identities/i1", None);
+    seen[13].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[13].assert_json(
+        r#"{"metadata_admin":{"forgejo_aud":"u:1","forseti_ever_verified":true},"schema_id":"default","state":"active","traits":{"email":"renamed@example.com"}}"#,
+    );
+    seen[14].assert("PATCH", "/adm/admin/identities/i1", None);
+    // Case 7: GET, PUT (no metadata_admin stamped yet), PATCH creates /metadata_admin with forseti_ever_verified = true
+    seen[15].assert("GET", "/adm/admin/identities/i1", None);
+    seen[16].assert("PUT", "/adm/admin/identities/i1", None);
+    seen[17].assert("PATCH", "/adm/admin/identities/i1", None);
+    seen[17].assert_json(
+        r#"[{"op":"replace","path":"/verifiable_addresses/0/verified","value":true},{"op":"replace","path":"/verifiable_addresses/0/status","value":"completed"},{"op":"add","path":"/metadata_admin","value":{"forseti_ever_verified":true}}]"#,
+    );
+}
+
+#[test]
+fn second_factor_types_ignores_all_spent_lookup_secret_but_reset_keeps_it() {
+    let mut spent = HashMap::new();
+    spent.insert(
+        "lookup_secret".into(),
+        Credential {
+            config: Some(json!({
+                "recovery_codes": [
+                    { "code": "c1", "used_at": "2026-01-01T00:00:00Z" }
+                ]
+            })),
+            ..Default::default()
+        },
+    );
+    assert!(second_factor_types(Some(&spent)).is_empty());
+
+    let mut unused = HashMap::new();
+    unused.insert(
+        "lookup_secret".into(),
+        Credential {
+            config: Some(json!({
+                "recovery_codes": [
+                    { "code": "c1", "used_at": "2026-01-01T00:00:00Z" },
+                    { "code": "c2", "used_at": null }
+                ]
+            })),
+            ..Default::default()
+        },
+    );
+    assert_eq!(second_factor_types(Some(&unused)), vec!["lookup_secret"]);
+
+    // When `config` is omitted (as in `admin_reset_second_factors`), key presence still counts
+    // so admins can clear exhausted `lookup_secret` rows.
+    let mut no_config = HashMap::new();
+    no_config.insert("lookup_secret".into(), Credential::default());
+    assert_eq!(second_factor_types(Some(&no_config)), vec!["lookup_secret"]);
 }

@@ -512,8 +512,10 @@ impl BrandConfig {
     }
 }
 
+pub(crate) const DEFAULT_BRAND_NAME: &str = "Fluxion";
+
 fn default_brand_name() -> String {
-    "Forseti".to_string()
+    DEFAULT_BRAND_NAME.to_string()
 }
 
 /// One card on the dashboard "Your apps" section. Configured per deployment.
@@ -1455,11 +1457,12 @@ pub fn native_only_identity_keys_set(identity: &IdentityConfig) -> Vec<&'static 
     let IdentityConfig {
         unverified_ttl_days: _,
         privileged_session_minutes: _,
+        // Both builds enforce these on admin password writes (Native on self-service too).
+        password_min_length: _,
+        password_breach_check: _,
         // Warned about on its own, with the Kratos setting that replaces it.
         registration_enabled: _,
         session_lifespan_hours,
-        password_min_length,
-        password_breach_check,
         login_ip_rate_per_minute,
         login_ip_rate_per_hour,
         login_identifier_rate_per_15m,
@@ -1474,14 +1477,6 @@ pub fn native_only_identity_keys_set(identity: &IdentityConfig) -> Vec<&'static 
         (
             "session_lifespan_hours",
             *session_lifespan_hours != d.session_lifespan_hours,
-        ),
-        (
-            "password_min_length",
-            *password_min_length != d.password_min_length,
-        ),
-        (
-            "password_breach_check",
-            *password_breach_check != d.password_breach_check,
         ),
         (
             "login_ip_rate_per_minute",
@@ -1836,12 +1831,45 @@ fn default_known_accounts_cookie_ttl_seconds() -> u64 {
     60 * 60 * 24 * 90
 }
 
-/// Per-IP + global rate limits for `/registration` (`src/auth/mod.rs`). Applies to every
-/// Kratos-flow registration, not just external-org self-serve joins — `/registration` has
-/// no per-org dimension in the URL, so a per-org bucket isn't cheaply buildable here.
+/// Assurance policy enforced by Forseti on normal portal routes and OAuth
+/// login/consent, evaluated from the session's actual `authentication_methods`
+/// and `authenticator_assurance_level` returned by Kratos or the native backend.
+///
+/// Never spoofs AAL2: a Passkey AAL1 session continues to report `aal1`
+/// everywhere, and `/admin/*` or OAuth requests explicitly asking for
+/// `acr_values=aal2` still require a genuine `aal2` session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionAssurancePolicy {
+    /// Default: accept any active session that the identity backend returns
+    /// from `whoami` without adding a Forseti-side second-factor gate.
+    #[default]
+    Default,
+    /// Password-only AAL1 sessions must complete an `aal2` second-factor
+    /// step-up before accessing the normal portal or completing OAuth
+    /// login/consent — even if the identity also has a Passkey enrolled.
+    /// Passkey AAL1 sessions, `aal2` sessions, and other non-password AAL1
+    /// methods (e.g. OIDC, SAML, account recovery) pass directly. An AAL1
+    /// session with no identifiable authentication method fails closed and
+    /// requires step-up.
+    PasswordRequiresSecondFactor,
+    /// Only genuine `aal2` sessions or `passkey` AAL1 sessions are allowed on
+    /// normal portal routes and OAuth login/consent. Any other AAL1 session
+    /// (password, email code, OIDC, SAML, or missing methods) must step up to
+    /// `aal2`. Narrow escape hatches remain for `/settings/2fa` (only when no
+    /// strong factor is enrolled yet) and recovery password hand-off.
+    PasskeyOrAal2,
+}
+
+/// Per-IP + global rate limits for `/registration` (`src/auth/mod.rs`), plus
+/// the server-side session assurance policy for normal login and OAuth.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AuthConfig {
+    /// Session assurance policy for normal portal login and OAuth. Defaults to
+    /// `default` (no extra Forseti second-factor gate).
+    #[serde(default)]
+    pub session_assurance_policy: SessionAssurancePolicy,
     /// Per-IP rate limit on `GET /registration`, max requests per minute. `None`
     /// falls back to 30. Set to `0` to disable the bucket.
     #[serde(default)]
@@ -1867,6 +1895,9 @@ pub struct AuthConfig {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OrgsConfig {
+    /// Enable only after old account-deletion writers have been drained.
+    #[serde(default)]
+    pub direct_member_add_enabled: bool,
     #[serde(default = "default_active_org_cookie_ttl_seconds")]
     pub active_org_cookie_ttl_seconds: u64,
     #[serde(default = "default_invite_ttl_days")]
@@ -1940,6 +1971,7 @@ fn default_invites_per_org_per_hour() -> usize {
 impl Default for OrgsConfig {
     fn default() -> Self {
         Self {
+            direct_member_add_enabled: false,
             active_org_cookie_ttl_seconds: default_active_org_cookie_ttl_seconds(),
             invites_per_recipient_per_hour: default_invites_per_recipient_per_hour(),
             invites_per_org_per_hour: default_invites_per_org_per_hour(),
@@ -3552,14 +3584,12 @@ mod tests {
     fn native_only_identity_keys_are_listed_when_set() {
         assert!(native_only_identity_keys_set(&IdentityConfig::default()).is_empty());
         let shared: IdentityConfig = serde_json::from_str(
-            r#"{"unverified_ttl_days": 30, "privileged_session_minutes": 5, "registration_enabled": false}"#,
+            r#"{"unverified_ttl_days": 30, "privileged_session_minutes": 5, "password_min_length": 12, "password_breach_check": false, "registration_enabled": false}"#,
         )
         .unwrap();
         assert!(native_only_identity_keys_set(&shared).is_empty());
         for (key, value) in [
             ("session_lifespan_hours", "48"),
-            ("password_min_length", "12"),
-            ("password_breach_check", "false"),
             ("login_ip_rate_per_minute", "0"),
             ("login_ip_rate_per_hour", "0"),
             ("login_identifier_rate_per_15m", "0"),
@@ -3579,6 +3609,35 @@ mod tests {
                 serde_json::from_str(&format!(r#"{{"{key}": {value}}}"#)).unwrap();
             assert_eq!(native_only_identity_keys_set(&identity), [key], "{key}");
         }
+    }
+
+    #[test]
+    fn auth_session_assurance_policy_parses_all_modes_and_rejects_unknown() {
+        let default_auth: AuthConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(
+            default_auth.session_assurance_policy,
+            SessionAssurancePolicy::Default
+        );
+
+        let pw: AuthConfig = serde_json::from_str(
+            r#"{"session_assurance_policy": "password_requires_second_factor"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            pw.session_assurance_policy,
+            SessionAssurancePolicy::PasswordRequiresSecondFactor
+        );
+
+        let strict: AuthConfig =
+            serde_json::from_str(r#"{"session_assurance_policy": "passkey_or_aal2"}"#).unwrap();
+        assert_eq!(
+            strict.session_assurance_policy,
+            SessionAssurancePolicy::PasskeyOrAal2
+        );
+
+        let err = serde_json::from_str::<AuthConfig>(r#"{"session_assurance_policy": "bogus"}"#)
+            .unwrap_err();
+        assert!(err.to_string().contains("bogus"), "{err}");
     }
 
     #[cfg(feature = "oauth-ory")]

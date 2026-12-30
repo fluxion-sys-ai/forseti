@@ -46,7 +46,7 @@ settings-profile-public-label-username = Nome de utilizador
 settings-profile-username-heading = Nome de utilizador
 settings-profile-username-saved = Nome de utilizador guardado.
 settings-profile-username-save = Guardar nome de utilizador
-settings-profile-local-handle-hint = Este nome de utilizador é local ao Forseti. Alterá-lo não altera o nome de utilizador partilhado com as aplicações. Pode mudar o nome local uma vez a cada 30 dias; mais ninguém pode usar um nome que tenha libertado.
+settings-profile-local-handle-hint = Este nome de utilizador é local ao Fluxion. Alterá-lo não altera o nome de utilizador partilhado com as aplicações. Pode mudar o nome local uma vez a cada 30 dias; mais ninguém pode usar um nome que tenha libertado.
 settings-profile-username-hint = Letras, dígitos, pontos, sublinhados e hífenes. As aplicações que criam uma conta para si podem usá-lo como o seu nome de utilizador nessas aplicações. Deixe vazio e nenhum nome de utilizador é partilhado. Só o pode alterar de 30 em 30 dias, e um nome de utilizador que liberte não pode ser ocupado por mais ninguém.
 settings-profile-public-label-bio = Biografia
 settings-profile-public-label-location = Localização
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Guarde-os agora.
 settings-2fa-recovery-save-suffix = Guarde-os num local seguro. Um gestor de palavras-passe funciona bem.
 settings-2fa-recovery-save-suffix-once = Não serão mostrados novamente. Guarde-os num local seguro. Um gestor de palavras-passe funciona bem.
 settings-2fa-recovery-not-offered = Os códigos de recuperação não são atualmente disponibilizados pelo seu servidor.
+settings-2fa-recovery-after-2fa = Configure primeiro um aplicativo autenticador ou uma chave de segurança para gerar códigos de recuperação.
 settings-2fa-webauthn-heading = Chaves de segurança e chaves de acesso
 settings-2fa-webauthn-desc = Utilize uma chave de hardware (YubiKey, Titan) ou uma chave de acesso de plataforma (Touch ID, Windows Hello) como segundo fator.
 settings-2fa-webauthn-remove-fallback = Remover chave de segurança
 settings-2fa-webauthn-not-enabled = O suporte a chaves de acesso não está ativado pelo seu administrador.
+settings-2fa-webauthn-after-2fa = Configure primeiro um aplicativo autenticador ou uma chave de segurança para gerenciar chaves de acesso.
 settings-2fa-back = Voltar às definições
 
 # Subpágina de sessões

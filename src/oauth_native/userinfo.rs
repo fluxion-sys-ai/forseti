@@ -124,7 +124,7 @@ async fn answer(state: &AppState, token: &str) -> Response {
             return server_error();
         }
     };
-    let mut info = match grant.id_claims_for(scope.split(' ')) {
+    let mut info = match grant.scope_claims_for(scope.split(' ')) {
         Ok(m) => m,
         Err(e) => {
             tracing::error!(error = ?e, "oauth grant claims unreadable");

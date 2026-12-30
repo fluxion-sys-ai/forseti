@@ -25,6 +25,10 @@
             <p class="font-body-sm text-body-sm {% if msg.severity == "error" %}text-error{% else if msg.severity == "success" %}text-tertiary{% else %}text-on-surface-variant{% endif %}">
               {{ msg.text }}
             </p>
+            {% if msg.id == 4000010 %}
+              <a href="/verification"
+                 class="font-label-sm text-label-sm text-on-secondary-container hover:text-primary transition-colors underline">{{ chrome.t("auth-login-verify-link") }}</a>
+            {% endif %}
           {% endfor %}
         </div>
       {% endif %}
@@ -151,6 +155,8 @@
           {% endfor %}
           <input type="hidden" name="method" value="lookup_secret">
         </form>
+      {% else if lookup_deferred %}
+        <p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-2fa-recovery-after-2fa") }}</p>
       {% else %}
         <p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-2fa-recovery-not-offered") }}</p>
       {% endif %}
@@ -199,6 +205,9 @@
       {% endfor %}
       <input type="hidden" name="method" value="webauthn">
     </form>
+    {% if webauthn_deferred %}
+      <p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-2fa-webauthn-after-2fa") }}</p>
+    {% endif %}
     {# Kratos ships a webauthn helper that wires the browser
                credential APIs to the form fields it just rendered, and serves
                it itself at `/.well-known/ory/webauthn.js` — version-matched to
@@ -235,6 +244,8 @@
               {% endmatch %}></script>
 {% endfor %}
 {% include "partials/webauthn_helper.html" %}
+{% else if webauthn_deferred %}
+<p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-2fa-webauthn-after-2fa") }}</p>
 {% else %}
 <p class="font-body-sm text-body-sm text-on-surface-variant">{{ chrome.t("settings-2fa-webauthn-not-enabled") }}</p>
 {% endif %}

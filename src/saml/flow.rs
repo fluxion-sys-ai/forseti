@@ -468,8 +468,8 @@ fn confirm_credential(state: &AppState, pending: &PendingLink) -> Response {
 pub async fn confirm(
     State(state): State<AppState>,
     headers: HeaderMap,
+    extensions: axum::http::Extensions,
     actx: AuditCtx,
-    session: crate::extractors::OptionalSession,
 ) -> Response {
     let codec = crate::saml::pending_link_cookie(state.cfg.self_.is_https());
     let clear = codec.clear_header();
@@ -488,10 +488,30 @@ pub async fn confirm(
         return resp;
     };
 
+    // Resolve whoami after decoding the pending-link cookie so cookie-less
+    // requests skip the whoami round-trip, and preserve the pending-link cookie
+    // on transient errors and `InsufficientAal` so the user can retry or step up.
+    let whoami = match crate::extractors::resolve_whoami(&state, &headers, &extensions).await {
+        Ok(outcome) => outcome,
+        Err(e) => {
+            tracing::error!(error = ?e, "saml confirm: whoami lookup failed");
+            return error_page(&state, UPSTREAM_FAILED_KEY);
+        }
+    };
+    if matches!(
+        whoami,
+        crate::backend::identity::WhoamiOutcome::InsufficientAal
+    ) {
+        return Redirect::to(&crate::auth::aal2_step_up_url("/sso/confirm")).into_response();
+    }
+
     // The load-bearing check: the live session must BE the matched identity.
     // Without this, anyone holding the cookie could link someone else's
     // account to the IdP.
-    let session = session.ok();
+    let session = match whoami {
+        crate::backend::identity::WhoamiOutcome::Ok(ref s) => Some(s.as_ref()),
+        _ => None,
+    };
     let signed_in_as = session.and_then(|s| s.identity.as_ref().map(|i| i.id.clone()));
     if signed_in_as.as_deref() != Some(pending.i.as_str()) {
         let _ = audit::log(
@@ -527,6 +547,23 @@ pub async fn confirm(
         let mut resp = render_blocked(&state, &pending.e, BlockedReason::ConfirmFailed);
         append_set_cookie(&mut resp, Some(clear));
         return resp;
+    }
+
+    // Enforce `[auth].session_assurance_policy` and genuine AAL2 (when a second
+    // factor is enrolled) before linking an org SAML IdP: keep the pending-link
+    // cookie intact so returning from AAL2 step-up finishes the confirmation.
+    if let Some(sess) = session {
+        match crate::extractors::session_owes_settings_aal2(&state, sess, &pending.i).await {
+            Ok(true) => {
+                return Redirect::to(&crate::auth::aal2_step_up_url("/sso/confirm"))
+                    .into_response();
+            }
+            Ok(false) => {}
+            Err(e) => {
+                tracing::error!(error = ?e, "saml confirm: second-factor lookup failed");
+                return error_page(&state, UPSTREAM_FAILED_KEY);
+            }
+        }
     }
 
     // Another org's IdP is no proof of the user's own credential, and its word would outlive it.
@@ -1021,10 +1058,7 @@ async fn resolve_identity<'a>(
                 Ok(())
             });
             if let Err(e) = joined {
-                // Nobody has seen this identity, so the plain delete does: no webhooks, no audit row.
-                if let Err(e) = state.identity.admin_delete_identity(&identity.id).await {
-                    tracing::error!(error = ?e, identity_id = %identity.id, "saml callback: new identity not deleted after a failed join");
-                }
+                rollback_new_identity(state, &identity.id).await;
                 return Err(e);
             }
             let _ = audit::log(
@@ -1045,6 +1079,42 @@ async fn resolve_identity<'a>(
             block_reason: BlockedReason::Conflict,
             identity_id: None,
         }),
+    }
+}
+
+/// Undo a failed JIT join without issuing webhooks for the unused account.
+/// The durable reservation fences direct grants and is retried by the
+/// membership reconciler when deletion is confirmed but cleanup fails.
+async fn rollback_new_identity(state: &AppState, id: &str) {
+    use crate::identity::delete::{
+        BackendDeletionFailure, delete_from_backend, release_deletion_reservation,
+    };
+
+    let operation = uuid::Uuid::new_v4();
+    match orgs::db::reserve_identity_deletion(&state.db, id, operation, true, false).await {
+        Ok(blocking) if blocking.is_empty() => {}
+        Ok(_) => {
+            tracing::warn!(identity_id = %id, "saml callback: rollback would leave an organization without an owner");
+            return;
+        }
+        Err(error) => {
+            tracing::error!(%error, identity_id = %id, "saml callback: could not reserve identity rollback");
+            return;
+        }
+    }
+    match delete_from_backend(&state.identity, id).await {
+        Ok(()) => {
+            if let Err(error) = orgs::db::remove_member_everywhere(&state.db, id).await {
+                tracing::error!(%error, identity_id = %id, "saml callback: membership cleanup will be retried");
+            }
+        }
+        Err(BackendDeletionFailure::Rejected(error)) => {
+            release_deletion_reservation(&state.db, operation).await;
+            tracing::error!(%error, identity_id = %id, "saml callback: backend rejected identity rollback");
+        }
+        Err(BackendDeletionFailure::Uncertain(error)) => {
+            tracing::error!(%error, identity_id = %id, "saml callback: uncertain identity rollback; reservation retained");
+        }
     }
 }
 
@@ -1780,6 +1850,112 @@ mod native_callback_tests {
     }
 
     #[tokio::test]
+    async fn confirm_enforces_session_assurance_policy_without_dropping_pending_cookie() {
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy =
+            crate::config::SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let (router, backend, db) = app(cfg, SUBJECT, requested("o1")).await;
+        let id = link(&backend, &db, true, Some("idp-subject-other")).await;
+        let resp = router
+            .clone()
+            .oneshot(callback_request(false, ""))
+            .await
+            .unwrap();
+        let pending = pending_pair(&resp).expect("the pending-link cookie");
+
+        // Fresh password-only AAL1 session must step up and must NOT link or clear pending cookie.
+        let pw = session_by(&backend, &id, "password").await;
+        let resp = confirm_with(&router, &pw, &pending).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsso%2Fconfirm"
+        );
+        assert!(
+            set_cookies(&resp)
+                .iter()
+                .all(|c| !c.starts_with("forseti_saml_pending=")),
+            "pending cookie must stay intact across AAL2 step-up"
+        );
+        assert_eq!(
+            stored_subject(&db).await.as_deref(),
+            Some("idp-subject-other")
+        );
+
+        // Fresh passkey AAL1 session (no 2FA enrolled) proceeds directly to write the link.
+        let pk = session_by(&backend, &id, "passkey").await;
+        let resp = confirm_with(&router, &pk, &pending).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers()[header::LOCATION], "/");
+        assert_eq!(stored_subject(&db).await.as_deref(), Some(SUBJECT));
+
+        // Now enrol TOTP on the account and re-trigger confirmation: BOTH password AAL1
+        // (`OptionalSession::InsufficientAal`) AND Passkey AAL1 MUST redirect to AAL2 step-up
+        // WITHOUT clearing the pending-link cookie or writing the link; genuine AAL2 links.
+        db::upsert_link(&db, "o1", EMAIL, Some("idp-subject-before-2fa"), &id)
+            .await
+            .unwrap();
+        sql(
+            &db,
+            "INSERT INTO identity_credentials (id, identity_id, kind, config, version, created_at, updated_at) \
+             SELECT 'cred-totp', id, 'totp', '{}', 1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z' FROM identities",
+        )
+        .await;
+        let resp = router
+            .clone()
+            .oneshot(callback_request(false, ""))
+            .await
+            .unwrap();
+        let pending2 = pending_pair(&resp).expect("pending cookie for 2FA account");
+
+        // 1. Password AAL1 -> whoami returns InsufficientAal -> step-up preserving pending cookie.
+        let pw2 = session_by(&backend, &id, "password").await;
+        let resp = confirm_with(&router, &pw2, &pending2).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsso%2Fconfirm"
+        );
+        assert!(
+            set_cookies(&resp)
+                .iter()
+                .all(|c| !c.starts_with("forseti_saml_pending=")),
+            "pending cookie must stay intact across InsufficientAal step-up"
+        );
+        assert_eq!(
+            stored_subject(&db).await.as_deref(),
+            Some("idp-subject-before-2fa")
+        );
+
+        // 2. Passkey AAL1 on TOTP-enrolled account -> session_owes_settings_aal2 -> step-up preserving cookie.
+        let pk2 = session_by(&backend, &id, "passkey").await;
+        let resp = confirm_with(&router, &pk2, &pending2).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsso%2Fconfirm"
+        );
+        assert!(
+            set_cookies(&resp)
+                .iter()
+                .all(|c| !c.starts_with("forseti_saml_pending=")),
+            "pending cookie must stay intact across Passkey AAL1 -> AAL2 step-up"
+        );
+        assert_eq!(
+            stored_subject(&db).await.as_deref(),
+            Some("idp-subject-before-2fa")
+        );
+
+        // 3. Genuine AAL2 session finishes confirmation cleanly.
+        let aal2_cookie = session_by(&backend, &id, "password").await;
+        sql(&db, "UPDATE identity_sessions SET aal = 'aal2'").await;
+        let resp = confirm_with(&router, &aal2_cookie, &pending2).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(resp.headers()[header::LOCATION], "/");
+        assert_eq!(stored_subject(&db).await.as_deref(), Some(SUBJECT));
+    }
+
+    #[tokio::test]
     async fn an_https_confirmation_bounce_sets_the_host_prefixed_pending_cookie() {
         let mut cfg = AppConfig::test_fixture();
         cfg.self_.url = "https://id.example.test".into();
@@ -2057,5 +2233,164 @@ mod native_callback_tests {
             let meta: serde_json::Value = serde_json::from_str(&failed.metadata).unwrap();
             assert_eq!(meta["reason"], reason);
         }
+    }
+}
+
+#[cfg(all(test, feature = "identity-ory"))]
+mod ory_confirm_tests {
+    use super::*;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn confirm_preserves_pending_cookie_on_whoami_upstream_error() {
+        let broken_kratos =
+            axum::Router::new().fallback(|| async { StatusCode::INTERNAL_SERVER_ERROR });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, broken_kratos).await.unwrap() });
+
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.kratos.public_url = base.clone();
+        cfg.kratos.admin_url = base;
+        cfg.auth.session_assurance_policy =
+            crate::config::SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let db = crate::db::test_pool().await;
+        let secret = [0x42u8; 32];
+        let identity =
+            crate::backend::build_identity(&cfg, &db, &crate::secrets::Secrets::single(&secret));
+        let state = AppState::for_test(cfg, db, identity, &secret);
+
+        let pending = PendingLink {
+            o: "o1".into(),
+            e: "alice@example.com".into(),
+            s: "idp-sub".into(),
+            i: "u1".into(),
+            r: false,
+        };
+        let codec = crate::saml::pending_link_cookie(false);
+        let encoded = codec.encode(
+            &crate::secrets::Secrets::single(&secret),
+            &serde_json::to_vec(&pending).unwrap(),
+            unix_seconds_now(),
+        );
+        let cookie_header = format!("{}={encoded}; ory_kratos_session=tok", codec.name);
+
+        // Mount `crate::saml::router()` directly WITHOUT `auto_join_default_org` (matching `src/app.rs`).
+        let app = crate::saml::router().with_state(state);
+        let resp = app
+            .oneshot(
+                Request::get("/sso/confirm")
+                    .header(header::COOKIE, cookie_header)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Transient whoami error renders upstream failure page and does NOT clear pending cookie.
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::LOCATION).is_none());
+        assert!(
+            resp.headers().get_all(header::SET_COOKIE).iter().all(|v| !v
+                .to_str()
+                .unwrap_or("")
+                .starts_with("forseti_saml_pending=")),
+            "pending cookie must stay intact when whoami fails"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        let expected_err =
+            crate::i18n::lookup(&crate::locale::default_locale(), UPSTREAM_FAILED_KEY);
+        assert!(html.contains(&expected_err), "{html}");
+    }
+
+    #[tokio::test]
+    async fn confirm_preserves_pending_cookie_on_passkey_admin_lookup_error() {
+        let minted_at = unix_seconds_now();
+        let auth_at = crate::db::rfc3339(chrono::Utc::now() + chrono::Duration::seconds(5));
+        let kratos = axum::Router::new().fallback(move |req: Request<Body>| {
+            let auth_at = auth_at.clone();
+            async move {
+                if req.uri().path().contains("/admin/identities/") {
+                    return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                }
+                axum::Json(serde_json::json!({
+                    "id": "s1",
+                    "active": true,
+                    "authenticated_at": auth_at,
+                    "authenticator_assurance_level": "aal1",
+                    "authentication_methods": [
+                        { "method": "passkey", "aal": "aal1", "completed_at": auth_at }
+                    ],
+                    "identity": {
+                        "id": "u1",
+                        "schema_id": "default",
+                        "traits": { "email": "alice@example.com" }
+                    }
+                }))
+                .into_response()
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, kratos).await.unwrap() });
+
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.kratos.public_url = base.clone();
+        cfg.kratos.admin_url = base;
+        cfg.auth.session_assurance_policy =
+            crate::config::SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let db = crate::db::test_pool().await;
+        let secret = [0x42u8; 32];
+        let identity =
+            crate::backend::build_identity(&cfg, &db, &crate::secrets::Secrets::single(&secret));
+        let state = AppState::for_test(cfg, db, identity, &secret);
+
+        let pending = PendingLink {
+            o: "o1".into(),
+            e: "alice@example.com".into(),
+            s: "idp-sub".into(),
+            i: "u1".into(),
+            r: false,
+        };
+        let codec = crate::saml::pending_link_cookie(false);
+        let encoded = codec.encode(
+            &crate::secrets::Secrets::single(&secret),
+            &serde_json::to_vec(&pending).unwrap(),
+            minted_at,
+        );
+        let cookie_header = format!("{}={encoded}; ory_kratos_session=tok", codec.name);
+
+        let app = crate::saml::router().with_state(state);
+        let resp = app
+            .oneshot(
+                Request::get("/sso/confirm")
+                    .header(header::COOKIE, cookie_header)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        // Transient Admin lookup error on Passkey AAL1 renders upstream failure page and preserves
+        // `forseti_saml_pending` for retry.
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert!(resp.headers().get(header::LOCATION).is_none());
+        assert!(
+            resp.headers().get_all(header::SET_COOKIE).iter().all(|v| !v
+                .to_str()
+                .unwrap_or("")
+                .starts_with("forseti_saml_pending=")),
+            "pending cookie must stay intact when Passkey second-factor lookup fails"
+        );
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let html = String::from_utf8_lossy(&body);
+        let expected_err =
+            crate::i18n::lookup(&crate::locale::default_locale(), UPSTREAM_FAILED_KEY);
+        assert!(html.contains(&expected_err), "{html}");
     }
 }

@@ -46,7 +46,7 @@ settings-profile-public-label-username = اسم المستخدم
 settings-profile-username-heading = اسم المستخدم
 settings-profile-username-saved = تم حفظ اسم المستخدم.
 settings-profile-username-save = حفظ اسم المستخدم
-settings-profile-local-handle-hint = هذا الاسم محلي في Forseti. تغييره لا يغيّر اسم المستخدم الذي تتم مشاركته مع التطبيقات. يمكنك تغيير الاسم المحلي مرة كل 30 يومًا، ولا يمكن لأي شخص آخر استخدام اسم تخلّيت عنه.
+settings-profile-local-handle-hint = هذا الاسم محلي في Fluxion. تغييره لا يغيّر اسم المستخدم الذي تتم مشاركته مع التطبيقات. يمكنك تغيير الاسم المحلي مرة كل 30 يومًا، ولا يمكن لأي شخص آخر استخدام اسم تخلّيت عنه.
 settings-profile-username-hint = أحرف وأرقام ونقاط وشرطات سفلية وشرطات. قد تستخدمه التطبيقات التي تنشئ لك حسابًا كاسم المستخدم الخاص بك فيها. اتركه فارغًا فلا تتم مشاركة أي اسم مستخدم. يمكنك تغييره مرة واحدة كل 30 يومًا فقط، والاسم الذي تتخلى عنه لا يمكن لأي شخص آخر أخذه.
 settings-profile-public-label-bio = النبذة
 settings-profile-public-label-location = الموقع
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = احفظها الآن.
 settings-2fa-recovery-save-suffix = خزّنها في مكان آمن. مدير كلمات المرور خيار جيد.
 settings-2fa-recovery-save-suffix-once = لن تُعرَض مرة أخرى. خزّنها في مكان آمن. مدير كلمات المرور خيار جيد.
 settings-2fa-recovery-not-offered = رموز الاسترداد غير متاحة حاليًا من خادمك.
+settings-2fa-recovery-after-2fa = قم بإعداد تطبيق المصادقة أو مفتاح أمان أولاً، ثم يمكنك إنشاء رموز الاسترداد.
 settings-2fa-webauthn-heading = مفاتيح الأمان ومفاتيح المرور
 settings-2fa-webauthn-desc = استخدم مفتاح أجهزة (YubiKey، Titan) أو مفتاح مرور منصّة (Touch ID، Windows Hello) كعاملك الثاني.
 settings-2fa-webauthn-remove-fallback = إزالة مفتاح الأمان
 settings-2fa-webauthn-not-enabled = دعم مفاتيح المرور غير مُفعَّل من قِبل مسؤولك.
+settings-2fa-webauthn-after-2fa = قم بإعداد تطبيق المصادقة أو مفتاح أمان أولاً لإدارة مفاتيح المرور.
 settings-2fa-back = العودة إلى الإعدادات
 
 # الصفحة الفرعية للجلسات

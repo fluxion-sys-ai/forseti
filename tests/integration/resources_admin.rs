@@ -390,7 +390,7 @@ async fn org_admin_cannot_set_access_token_claims() {
         .expect("crafted create POST");
     let body = res.text().await.expect("body");
     assert!(
-        body.contains("Only Forseti administrators"),
+        body.contains("Only Fluxion administrators can set access-token claims."),
         "explains the refusal"
     );
     assert!(

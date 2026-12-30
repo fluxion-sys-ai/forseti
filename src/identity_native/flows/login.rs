@@ -3628,4 +3628,82 @@ mod tests {
         }
         assert!(backend.mailed("t@x.test").await.is_empty());
     }
+
+    #[tokio::test]
+    async fn password_aal1_recovers_via_passkey_refresh_under_assurance_policy() {
+        use crate::backend::IdentityBackend;
+        use crate::backend::identity::{Aal, WhoamiOutcome};
+        use crate::config::SessionAssurancePolicy;
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let (db, backend) = setup_with(cfg).await;
+        let identity = identity_with_password(&db, "pk-bounce@x.test", true).await;
+        let mut token = plant_passkey(&backend, &identity).await;
+
+        // 1. User signs in with password only -> AAL1, policy demands step-up.
+        let mut browser = sign_in(&backend, "pk-bounce@x.test").await;
+        let cookie = browser.cookie();
+        let WhoamiOutcome::Ok(before) = backend.whoami(Some(&cookie)).await.unwrap() else {
+            panic!("expected password AAL1 session");
+        };
+        assert_eq!(before.authenticator_assurance_level, Some(Aal::Aal1));
+        assert_eq!(before.latest_auth_method(), Some("password"));
+        assert!(
+            before.requires_second_factor_step_up(
+                SessionAssurancePolicy::PasswordRequiresSecondFactor
+            )
+        );
+
+        // 2. Step-up flow (/login?aal=aal2) offers no TOTP/WebAuthn security key (`aal2_unavailable`).
+        let aal2_id = start(&backend, &browser, aal2()).await;
+        let FlowFetch::Ok(aal2_flow) = backend
+            .get_flow(FlowKind::Login, &aal2_id, &cookie)
+            .await
+            .unwrap()
+        else {
+            panic!("expected readable aal2 login flow");
+        };
+        assert!(aal2_flow.inputs("totp").next().is_none());
+        assert!(aal2_flow.inputs("lookup_secret").next().is_none());
+        assert!(aal2_flow.inputs("webauthn").next().is_none());
+
+        // 3. User follows the Passkey re-auth CTA (`/login?refresh=true`) and completes `refresh_passkey`.
+        let refresh_id = start(
+            &backend,
+            &browser,
+            InitParams {
+                refresh: true,
+                return_to: Some("/portal"),
+                ..InitParams::default()
+            },
+        )
+        .await;
+        let done = use_passkey(&backend, &browser, &refresh_id, &mut token).await;
+        assert!(
+            matches!(
+                done.outcome,
+                SubmitOutcome::Redirect { ref location, .. } if location == "/portal"
+            ),
+            "expected redirect to /portal, got {:?}",
+            done.outcome
+        );
+        if let Some(new_sess) = session_cookie(&done) {
+            browser.session = Some(new_sess);
+        }
+
+        // 4. `whoami` now satisfies `PasswordRequiresSecondFactor` via Passkey AAL1 without spoofing AAL2.
+        let cookie_after = browser.cookie();
+        let WhoamiOutcome::Ok(after) = backend.whoami(Some(&cookie_after)).await.unwrap() else {
+            panic!("expected refreshed passkey AAL1 session");
+        };
+        assert_eq!(after.authenticator_assurance_level, Some(Aal::Aal1));
+        assert_eq!(after.latest_auth_method(), Some("passkey"));
+        assert!(
+            !after.requires_second_factor_step_up(
+                SessionAssurancePolicy::PasswordRequiresSecondFactor
+            )
+        );
+        assert!(!after.satisfies_aal2());
+    }
 }

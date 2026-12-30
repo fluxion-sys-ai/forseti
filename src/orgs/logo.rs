@@ -158,7 +158,11 @@ pub(crate) async fn serve(
     };
 
     let public = org.public_login_enabled == 1;
-    let is_member = match session.identity_id() {
+    let is_member = match session
+        .ok()
+        .filter(|s| !s.requires_second_factor_step_up(state.cfg.auth.session_assurance_policy))
+        .and_then(|s| s.identity.as_ref().map(|i| i.id.as_str()))
+    {
         Some(identity_id) => crate::orgs::is_member(&state.db, identity_id, &org.id).await,
         None => false,
     };
@@ -347,5 +351,79 @@ mod tests {
             outcome_name(&serve_decision(false, true, true)),
             "serve_private"
         );
+    }
+
+    #[tokio::test]
+    async fn private_org_logo_hides_from_session_owing_step_up() {
+        use axum::Router;
+        use axum::body::Body;
+        use axum::http::{Request, StatusCode};
+        use axum::routing::get;
+        use tower::ServiceExt as _;
+
+        use crate::backend::identity::{Aal, AuthMethod, Identity, Session, WhoamiOutcome};
+        use crate::config::{AppConfig, SessionAssurancePolicy};
+        use crate::orgs::middleware::CachedWhoami;
+        use crate::orgs::{Role, db};
+        use crate::state::AppState;
+
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let pool = crate::db::test_pool().await;
+        db::create_org(&pool, "o1", "secret-org", "Secret", None)
+            .await
+            .unwrap();
+        db::add_member_race_safe(&pool, "u1", "o1", Role::Member)
+            .await
+            .unwrap();
+        super::upsert(&pool, "o1", b"PNG".to_vec(), "image/png", "\"etag1\"")
+            .await
+            .unwrap();
+
+        let identity = crate::backend::build_identity(
+            &cfg,
+            &pool,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+        let app = Router::new()
+            .route("/o/{slug}/logo", get(super::serve))
+            .with_state(AppState::for_test(cfg, pool, identity, &[0x42; 32]));
+
+        let mk = |method: &str| {
+            WhoamiOutcome::Ok(Box::new(Session {
+                id: "s1".into(),
+                active: Some(true),
+                authenticator_assurance_level: Some(Aal::Aal1),
+                authentication_methods: Some(vec![AuthMethod {
+                    method: Some(method.into()),
+                    aal: Some(Aal::Aal1),
+                    ..AuthMethod::default()
+                }]),
+                identity: Some(Box::new(Identity {
+                    id: "u1".into(),
+                    schema_id: "default".into(),
+                    traits: Some(serde_json::json!({ "email": "u1@example.com" })),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }))
+        };
+
+        let mut req = Request::get("/o/secret-org/logo")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CachedWhoami(std::sync::Arc::new(mk("password"))));
+        assert_eq!(
+            app.clone().oneshot(req).await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+
+        let mut req = Request::get("/o/secret-org/logo")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CachedWhoami(std::sync::Arc::new(mk("passkey"))));
+        assert_eq!(app.oneshot(req).await.unwrap().status(), StatusCode::OK);
     }
 }

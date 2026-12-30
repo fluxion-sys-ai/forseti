@@ -65,6 +65,28 @@ pub(super) async fn submit(backend: &NativeBackend, mut s: Submission<'_>) -> Re
     s.flow.clear_messages();
     s.flow.set_state("show_form");
     let method = s.form.get("method").unwrap_or_default().to_string();
+    if backend.session_requires_step_up(&session) {
+        let allowed = match s.step_up_allowance {
+            Some(super::StepUpSettingsAllowance::RecoveryHandoff) => method == "password",
+            Some(super::StepUpSettingsAllowance::FirstFactorEnrolment) => {
+                (method == "totp" && !s.form.get("totp_unlink").is_some_and(|v| !v.is_empty()))
+                    || (matches!(method.as_str(), "webauthn" | "passkey")
+                        && matches!(
+                            key_action(s.form),
+                            Some(KeyAction::Add(KeyKind::Webauthn, _))
+                        ))
+            }
+            Some(super::StepUpSettingsAllowance::CompletedRecoveryRead) | None => false,
+        };
+        if !allowed {
+            let target = s.flow.row.return_to.as_deref().unwrap_or("/settings");
+            return Ok(SubmitOutcome::Redirect {
+                location: crate::auth::aal2_step_up_url(target),
+                set_cookies: Vec::new(),
+            }
+            .into());
+        }
+    }
     let change = Change {
         backend,
         flow: s.flow,
@@ -3995,5 +4017,256 @@ mod tests {
             backend.notices("rm-pk@x.test").await,
             [Notice::PasskeyRemoved]
         );
+    }
+
+    #[tokio::test]
+    async fn session_assurance_policy_restricts_native_settings_init_and_submit() {
+        use crate::config::{AppConfig, SessionAssurancePolicy};
+        use crate::identity_native::flows::InitOutcome;
+
+        let db = crate::db::test_pool().await;
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let backend = NativeBackend::new(&cfg, &db, &crate::secrets::Secrets::single(&[0x42; 32]));
+        let meta = crate::identity_native::RequestMeta::fixture();
+
+        // 1. Password-only account without strong factors: /settings/profile init is blocked,
+        //    /settings/2fa init succeeds, and submitting profile/password on that flow is blocked.
+        let pw_only = identity_with_password(&db, "pw-only@x.test", true).await;
+        let browser = signed_in(&backend, &pw_only).await;
+        let init_profile = backend
+            .init_flow(
+                FlowKind::Settings,
+                InitParams {
+                    return_to: Some("/settings/profile"),
+                    ..Default::default()
+                },
+                "/self-service/settings/browser?return_to=/settings/profile",
+                &browser.cookie(),
+                &meta,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(&init_profile, InitOutcome::Redirect(to) if *to == crate::auth::aal2_step_up_url("/settings/profile")),
+            "{init_profile:?}"
+        );
+
+        let flow_id = open(&backend, &browser, TWO_FA).await;
+        let blocked_profile = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[
+                ("method", "profile"),
+                ("traits.email", "pw-only@x.test"),
+                ("traits.name.first", "Mallory"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            location(&blocked_profile),
+            crate::auth::aal2_step_up_url(TWO_FA)
+        );
+        let blocked_pw = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[
+                ("method", "password"),
+                ("password", "a-new-very-long-password-123"),
+            ],
+        )
+        .await;
+        assert_eq!(location(&blocked_pw), crate::auth::aal2_step_up_url(TWO_FA));
+
+        // lookup_secret, passkey add, and upstream OIDC link are also refused on the AAL1 escape hatch.
+        let blocked_lookup = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[
+                ("method", "lookup_secret"),
+                ("lookup_secret_regenerate", "true"),
+            ],
+        )
+        .await;
+        assert_eq!(
+            location(&blocked_lookup),
+            crate::auth::aal2_step_up_url(TWO_FA)
+        );
+        let blocked_pk = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[("method", "passkey"), ("passkey_settings_register", "{}")],
+        )
+        .await;
+        assert_eq!(location(&blocked_pk), crate::auth::aal2_step_up_url(TWO_FA));
+        let blocked_oidc = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[("method", "oidc"), ("link", "github")],
+        )
+        .await;
+        assert_eq!(
+            location(&blocked_oidc),
+            crate::auth::aal2_step_up_url("/settings")
+        );
+        let blocked_unlink = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[("method", "totp"), ("totp_unlink", "true")],
+        )
+        .await;
+        assert_eq!(
+            location(&blocked_unlink),
+            crate::auth::aal2_step_up_url(TWO_FA)
+        );
+
+        // Positive first-factor TOTP enrolment succeeds and upgrades the session to AAL2.
+        let secret = secret_of(&page(&backend, &browser, &flow_id).await);
+        let code = totp_code(&secret, totp::unix_now());
+        let enrolled = change(
+            &backend,
+            &browser,
+            &flow_id,
+            &[("method", "totp"), ("totp_code", code.as_str())],
+        )
+        .await;
+        assert_eq!(location(&enrolled), TWO_FA);
+        assert!(session_cookie(&enrolled).is_some());
+
+        // 2. Password+Passkey account: password-only AAL1 cannot even init /settings/2fa.
+        let with_pk = identity_with_password(&db, "pw-pk@x.test", true).await;
+        plant(&db, &with_pk, KeyKind::Passkey).await;
+        let pk_browser = signed_in(&backend, &with_pk).await;
+        let req_2fa = format!("/self-service/settings/browser?return_to={TWO_FA}");
+        let init_2fa = backend
+            .init_flow(
+                FlowKind::Settings,
+                InitParams {
+                    return_to: Some(TWO_FA),
+                    ..Default::default()
+                },
+                &req_2fa,
+                &pk_browser.cookie(),
+                &meta,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(&init_2fa, InitOutcome::Redirect(to) if *to == crate::auth::aal2_step_up_url(TWO_FA)),
+            "{init_2fa:?}"
+        );
+
+        // 3. Under PasskeyOrAal2, a code_recovery session on a recovery_handoff flow can submit
+        //    method=password, while non-password methods redirect to AAL2 step-up.
+        let mut strict_cfg = AppConfig::test_fixture();
+        strict_cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasskeyOrAal2;
+        let strict = NativeBackend::new(
+            &strict_cfg,
+            &db,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+        let rec_user = identity_with_password(&db, "rec-user@x.test", true).await;
+        let issued = strict
+            .issue_session(&rec_user, "code_recovery", None, Aal::Aal1, DEVICE)
+            .await
+            .unwrap();
+        let rec_browser = Browser {
+            session: Some(issued.token),
+            ..Browser::new()
+        };
+        let held = held(&strict, &rec_browser).await;
+        let rec_flow = strict
+            .create_settings_flow(
+                &held,
+                None,
+                "/self-service/recovery?flow=r1".into(),
+                true,
+                &meta,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let blocked_rec_profile = change(
+            &strict,
+            &rec_browser,
+            &rec_flow.row.id,
+            &[("method", "profile"), ("traits.email", "rec-user@x.test")],
+        )
+        .await;
+        assert_eq!(
+            location(&blocked_rec_profile),
+            crate::auth::aal2_step_up_url("/settings")
+        );
+        let ok_rec_pw = change(
+            &strict,
+            &rec_browser,
+            &rec_flow.row.id,
+            &[
+                ("method", "password"),
+                ("password", "another-very-long-valid-password-987"),
+            ],
+        )
+        .await;
+        assert!(
+            location(&ok_rec_pw).starts_with("/settings?flow="),
+            "{}",
+            location(&ok_rec_pw)
+        );
+        // Following the post-save redirect on `get_flow` succeeds (`state == "success"`)
+        // under `PasskeyOrAal2` so Forseti can redirect to `/`, while any second POST is blocked.
+        let after_save = strict
+            .get_flow(FlowKind::Settings, &rec_flow.row.id, &rec_browser.cookie())
+            .await
+            .unwrap();
+        assert!(
+            matches!(&after_save, crate::backend::identity::FlowFetch::Ok(f) if f.state == "success"),
+            "completed recovery settings flow should remain readable under PasskeyOrAal2"
+        );
+        let second_form = Form(vec![
+            ("method".into(), "password".into()),
+            (
+                "password".into(),
+                "third-very-long-valid-password-111".into(),
+            ),
+        ]);
+        let second_post = strict
+            .submit_flow(
+                FlowKind::Settings,
+                &rec_flow.row.id,
+                &second_form,
+                &rec_browser.cookie(),
+                true,
+                DEVICE,
+                &meta,
+            )
+            .await
+            .unwrap();
+        assert!(
+            matches!(second_post, Dispatch::SignIn(ref to) if *to == crate::auth::aal2_step_up_url("/settings")),
+            "{second_post:?}"
+        );
+
+        // 4. Positive first-factor WebAuthn security-key enrolment succeeds under the AAL1
+        //    `/settings/2fa` escape hatch and upgrades the session to AAL2.
+        let wk_user = identity_with_password(&db, "wk-only@x.test", true).await;
+        let wk_browser = signed_in(&backend, &wk_user).await;
+        let wk_flow_id = open(&backend, &wk_browser, TWO_FA).await;
+        let mut sk = Authenticator::security_key();
+        let enrolled_wk = enrol(
+            &backend,
+            &wk_browser,
+            &wk_flow_id,
+            KeyKind::Webauthn,
+            &mut sk,
+        )
+        .await;
+        assert_eq!(location(&enrolled_wk), TWO_FA);
+        assert!(session_cookie(&enrolled_wk).is_some());
     }
 }

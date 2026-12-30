@@ -46,7 +46,7 @@ settings-profile-public-label-username = Benutzername
 settings-profile-username-heading = Benutzername
 settings-profile-username-saved = Benutzername gespeichert.
 settings-profile-username-save = Benutzername speichern
-settings-profile-local-handle-hint = Dieser Benutzername gilt nur für Forseti. Änderungen haben keinen Einfluss auf den Benutzernamen, den Apps erhalten. Eine Änderung ist alle 30 Tage möglich; freigegebene Namen bleiben für andere gesperrt.
+settings-profile-local-handle-hint = Dieser Benutzername gilt nur für Fluxion. Änderungen haben keinen Einfluss auf den Benutzernamen, den Apps erhalten. Eine Änderung ist alle 30 Tage möglich; freigegebene Namen bleiben für andere gesperrt.
 settings-profile-username-hint = Buchstaben, Ziffern, Punkte, Unterstriche und Bindestriche. Anwendungen, die ein Konto für Sie anlegen, verwenden diesen möglicherweise als Ihren dortigen Benutzernamen. Bleibt das Feld leer, wird kein Benutzername weitergegeben. Sie können ihn nur alle 30 Tage ändern, und ein freigegebener Benutzername kann von niemandem sonst übernommen werden.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Standort
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Speichern Sie diese jetzt.
 settings-2fa-recovery-save-suffix = Bewahren Sie sie an einem sicheren Ort auf. Ein Passwort-Manager eignet sich gut.
 settings-2fa-recovery-save-suffix-once = Sie werden nicht erneut angezeigt. Bewahren Sie sie an einem sicheren Ort auf. Ein Passwort-Manager eignet sich gut.
 settings-2fa-recovery-not-offered = Wiederherstellungscodes werden von Ihrem Server derzeit nicht angeboten.
+settings-2fa-recovery-after-2fa = Richten Sie zuerst eine Authentifizierungs-App oder einen Sicherheitsschlüssel ein, bevor Sie Wiederherstellungscodes erstellen.
 settings-2fa-webauthn-heading = Sicherheitsschlüssel & Passkeys
 settings-2fa-webauthn-desc = Verwenden Sie einen Hardware-Schlüssel (YubiKey, Titan) oder einen Plattform-Passkey (Touch ID, Windows Hello) als zweiten Faktor.
 settings-2fa-webauthn-remove-fallback = Sicherheitsschlüssel entfernen
 settings-2fa-webauthn-not-enabled = Passkey-Unterstützung ist von Ihrem Administrator nicht aktiviert.
+settings-2fa-webauthn-after-2fa = Richten Sie zuerst eine Authentifizierungs-App oder einen Sicherheitsschlüssel ein, um Passkeys zu verwalten.
 settings-2fa-back = Zurück zu den Einstellungen
 
 # Sitzungen-Unterseite

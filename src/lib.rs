@@ -57,6 +57,7 @@ mod orgs;
 mod ory;
 mod outbound;
 mod page_chrome;
+mod password_policy;
 mod posix;
 mod profiles;
 mod protected_resource;

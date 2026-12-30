@@ -46,7 +46,7 @@ settings-profile-public-label-username = Username
 settings-profile-username-heading = Username
 settings-profile-username-saved = Username saved.
 settings-profile-username-save = Save username
-settings-profile-local-handle-hint = This handle is local to Forseti. Changing it does not change the username shared with apps. You can change this handle once every 30 days; nobody else can claim a handle you release.
+settings-profile-local-handle-hint = This handle is local to Fluxion. Changing it does not change the username shared with apps. You can change this handle once every 30 days; nobody else can claim a handle you release.
 settings-profile-username-hint = Letters, digits, dots, underscores and hyphens. Apps that create an account for you may use this as your username there. Leave it empty and no username is shared. You can only change it once every 30 days, and a username you release can't be taken by anyone else.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Location
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Save these now.
 settings-2fa-recovery-save-suffix = Store them somewhere safe. A password manager works well.
 settings-2fa-recovery-save-suffix-once = They will not be shown again. Store them somewhere safe. A password manager works well.
 settings-2fa-recovery-not-offered = Recovery codes are not currently offered by your server.
+settings-2fa-recovery-after-2fa = Set up an authenticator app or security key first, then you can generate recovery codes.
 settings-2fa-webauthn-heading = Security keys & passkeys
 settings-2fa-webauthn-desc = Use a hardware key (YubiKey, Titan) or a platform passkey (Touch ID, Windows Hello) as your second factor.
 settings-2fa-webauthn-remove-fallback = Remove security key
 settings-2fa-webauthn-not-enabled = Passkey support is not enabled by your administrator.
+settings-2fa-webauthn-after-2fa = Set up an authenticator app or security key first to manage passkeys.
 settings-2fa-back = Back to settings
 
 # Sessions sub-page

@@ -8,7 +8,9 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use tower::ServiceExt as _;
 
 use crate::audit::{AuditFilter, AuditRow};
-use crate::backend::identity::{Aal, Identity, Session, VerifiableAddress, WhoamiOutcome};
+use crate::backend::identity::{
+    Aal, AuthMethod, Identity, Session, VerifiableAddress, WhoamiOutcome,
+};
 use crate::commercial::license::{Feature, License, LicenseStatus};
 use crate::commercial::{GRACE_DAYS, LicenseHandle};
 use crate::config::AppConfig;
@@ -31,7 +33,11 @@ pub(crate) struct Actor {
     /// Org id sent in the signed active-org cookie.
     pub(crate) active_org: Option<String>,
     pub(crate) aal2: bool,
+    pub(crate) auth_method: Option<String>,
     pub(crate) verified: bool,
+    /// When true, injects [`crate::orgs::middleware::CachedWhoamiError`] instead
+    /// of [`CachedWhoami`] so tests can verify `OptionalSession::UpstreamError`.
+    pub(crate) upstream_error: bool,
 }
 
 impl Actor {
@@ -41,15 +47,32 @@ impl Actor {
             email: email.to_string(),
             active_org: None,
             aal2: false,
+            auth_method: None,
             verified: true,
+            upstream_error: false,
         }
     }
 
     fn session(&self) -> Session {
+        let aal = if self.aal2 { Aal::Aal2 } else { Aal::Aal1 };
+        let authentication_methods = self.auth_method.as_ref().map(|method| {
+            vec![AuthMethod {
+                method: Some(method.clone()),
+                aal: Some(aal),
+                ..AuthMethod::default()
+            }]
+        });
         Session {
             id: format!("sess-{}", self.identity_id),
             active: Some(true),
-            authenticator_assurance_level: self.aal2.then_some(Aal::Aal2),
+            authenticator_assurance_level: if self.aal2 {
+                Some(Aal::Aal2)
+            } else if self.auth_method.is_some() {
+                Some(Aal::Aal1)
+            } else {
+                None
+            },
+            authentication_methods,
             identity: Some(Box::new(Identity {
                 id: self.identity_id.clone(),
                 traits: Some(serde_json::json!({ "email": self.email })),
@@ -335,12 +358,19 @@ impl OrgHarness {
             .header(header::COOKIE, cookies)
             .body(body)
             .expect("valid test request");
-        let whoami = match actor {
-            Some(actor) => WhoamiOutcome::Ok(Box::new(actor.session())),
-            None => WhoamiOutcome::None,
-        };
-        req.extensions_mut()
-            .insert(CachedWhoami(std::sync::Arc::new(whoami)));
+        if actor.is_some_and(|a| a.upstream_error) {
+            req.extensions_mut()
+                .insert(crate::orgs::middleware::CachedWhoamiError(
+                    std::sync::Arc::new("whoami upstream error".into()),
+                ));
+        } else {
+            let whoami = match actor {
+                Some(actor) => WhoamiOutcome::Ok(Box::new(actor.session())),
+                None => WhoamiOutcome::None,
+            };
+            req.extensions_mut()
+                .insert(CachedWhoami(std::sync::Arc::new(whoami)));
+        }
         let resp = self
             .router
             .clone()

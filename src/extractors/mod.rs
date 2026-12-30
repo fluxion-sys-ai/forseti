@@ -1,6 +1,14 @@
 //! Reusable axum extractors consolidating the per-handler "resolve session / check admin / read CSRF" boilerplate,
 //! turning the auth gate into a typed argument instead of a `match whoami` ladder. Call sites are migrated incrementally.
 
+mod assurance;
+#[cfg(test)]
+mod tests;
+
+pub(crate) use assurance::{
+    StrongFactorCheck, enforce_settings_session, session_owes_settings_aal2,
+};
+
 use axum::extract::{FromRef, FromRequestParts, State};
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Redirect, Response};
@@ -14,9 +22,59 @@ use crate::cookies;
 use crate::csrf;
 use crate::state::AppState;
 
-/// Resolve the caller's Kratos session, or short-circuit with a `/login` redirect (current path as `return_to`).
+/// Resolve the caller's session and enforce `[auth].session_assurance_policy`,
+/// redirecting to `/login` (no session) or `/login?aal=aal2` (insufficient AAL
+/// or policy step-up required) with the current path as `return_to`.
 /// Rejection is a fully-formed `Response`, so handlers use `?` against it.
 pub(crate) struct RequireSession {
+    pub(crate) session: Session,
+    pub(crate) identity_id: String,
+    pub(crate) email: String,
+}
+
+/// Resolve the caller's session for Forseti-owned `/settings/*` routes that do
+/// not fetch a Kratos/Native settings flow: enforces [`RequireSession`] AND
+/// genuine AAL2 whenever the identity has a second factor enrolled and
+/// `[auth].session_assurance_policy` is active (so Passkey AAL1 sessions cannot
+/// bypass `highest_available` on settings mutations).
+pub(crate) struct RequireSettingsSession {
+    pub(crate) session: Session,
+    pub(crate) identity_id: String,
+    pub(crate) email: String,
+}
+
+/// Resolve `whoami` preserving transport/upstream errors instead of degrading
+/// them to `WhoamiOutcome::None`. Consults middleware-cached `CachedWhoami` and
+/// `CachedWhoamiError` first, falling back to `state.identity.whoami` for
+/// routes mounted outside `auto_join_default_org` (such as `/sso/confirm`).
+pub(crate) async fn resolve_whoami(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    extensions: &axum::http::Extensions,
+) -> anyhow::Result<WhoamiOutcome> {
+    if let Some(outcome) = cached_whoami(extensions) {
+        return Ok(outcome);
+    }
+    if let Some(err) = extensions.get::<crate::orgs::middleware::CachedWhoamiError>() {
+        return Err(anyhow::anyhow!("{}", err.0));
+    }
+    if !state.identity.has_session_cookie(headers) {
+        return Ok(WhoamiOutcome::None);
+    }
+    let cookie = cookies::cookie_header(headers);
+    state
+        .identity
+        .whoami((!cookie.is_empty()).then_some(cookie.as_str()))
+        .await
+}
+
+/// Resolve the caller's session without applying `[auth].session_assurance_policy`.
+///
+/// Use ONLY on narrow escape-hatch routes that must remain reachable for a
+/// password-only AAL1 session so users do not livelock (specifically
+/// `/settings/2fa` before any AAL2 factor is enrolled, `/settings` flow
+/// dispatch, and focused recovery password hand-off).
+pub(crate) struct RequireRawSession {
     pub(crate) session: Session,
     pub(crate) identity_id: String,
     pub(crate) email: String,
@@ -50,31 +108,29 @@ fn required_session_from_outcome(
     }
 }
 
-/// Single source of truth for the `match whoami` ladder, consulting the middleware-cached whoami first to
-/// avoid a second Kratos round-trip; on a cache miss the fresh outcome is written back for later extractors.
+/// Single source of truth for the `match whoami` ladder, delegating to [`resolve_whoami`]
+/// (which consults middleware-cached `CachedWhoami` / `CachedWhoamiError` and short-circuits
+/// cookie-less requests); on a cache miss the fresh outcome is written back for later extractors.
 pub(crate) async fn resolve_session_from_parts(
     state: &AppState,
     parts: &mut Parts,
     path: &str,
 ) -> Result<Box<Session>, SessionFailure> {
-    if let Some(outcome) = cached_whoami(&parts.extensions) {
-        return required_session_from_outcome(outcome, path);
-    }
-    let cookie = cookies::cookie_header(&parts.headers);
-    let outcome = state
-        .identity
-        .whoami((!cookie.is_empty()).then_some(cookie.as_str()))
+    let was_cached = cached_whoami(&parts.extensions).is_some();
+    let outcome = resolve_whoami(state, &parts.headers, &parts.extensions)
         .await
         .map_err(SessionFailure::KratosError)?;
-    parts
-        .extensions
-        .insert(crate::orgs::middleware::CachedWhoami(std::sync::Arc::new(
-            outcome.clone(),
-        )));
+    if !was_cached {
+        parts
+            .extensions
+            .insert(crate::orgs::middleware::CachedWhoami(std::sync::Arc::new(
+                outcome.clone(),
+            )));
+    }
     required_session_from_outcome(outcome, path)
 }
 
-impl<S> FromRequestParts<S> for RequireSession
+impl<S> FromRequestParts<S> for RequireRawSession
 where
     AppState: FromRef<S>,
     S: Send + Sync,
@@ -95,23 +151,63 @@ where
                 tracing::error!(error = ?e, path, "RequireSession: whoami failed");
                 // whoami failed, so no session; resolve locale from cookie/Accept-Language only.
                 let locale = crate::page_chrome::resolve_locale(parts, &OptionalSession::None);
-                return Err(crate::web::render_error_boundary(
-                    &app_state,
-                    &locale,
-                    &crate::i18n::lookup(&locale, "error-boundary-auth-unavailable-title"),
-                    &crate::i18n::lookup(&locale, "error-boundary-auth-unavailable-body"),
-                    "/",
-                    crate::i18n::lookup(&locale, "error-boundary-cta-try-again"),
-                ));
+                return Err(auth_unavailable_boundary(&app_state, &locale, "/"));
             }
         };
 
         let (identity_id, email) = session.principal();
 
-        Ok(RequireSession {
+        Ok(RequireRawSession {
             session,
             identity_id,
             email,
+        })
+    }
+}
+
+impl<S> FromRequestParts<S> for RequireSession
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let app_state = app_state(parts, state).await;
+        let path = return_to_target(&parts.uri);
+        let raw = RequireRawSession::from_request_parts(parts, state).await?;
+        if raw
+            .session
+            .requires_second_factor_step_up(app_state.cfg.auth.session_assurance_policy)
+        {
+            return Err(Redirect::to(&crate::auth::aal2_step_up_url(&path)).into_response());
+        }
+        Ok(RequireSession {
+            session: raw.session,
+            identity_id: raw.identity_id,
+            email: raw.email,
+        })
+    }
+}
+
+impl<S> FromRequestParts<S> for RequireSettingsSession
+where
+    AppState: FromRef<S>,
+    S: Send + Sync,
+{
+    type Rejection = Response;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        let app_state = app_state(parts, state).await;
+        let path = return_to_target(&parts.uri);
+        let raw = RequireRawSession::from_request_parts(parts, state).await?;
+        let locale = crate::page_chrome::resolve_locale(parts, &OptionalSession::None);
+        enforce_settings_session(&app_state, &raw.session, &raw.identity_id, &path, &locale)
+            .await?;
+        Ok(RequireSettingsSession {
+            session: raw.session,
+            identity_id: raw.identity_id,
+            email: raw.email,
         })
     }
 }
@@ -143,11 +239,14 @@ where
         .0
 }
 
-/// Three-state session probe for handlers that don't want [`RequireSession`]'s eager redirect, with identity
-/// fields pre-extracted. Use it when "no session" is valid, or to distinguish it from "insufficient AAL".
+/// Four-state session probe for handlers that don't want [`RequireSession`]'s eager redirect, with identity
+/// fields pre-extracted. Use it when "no session" is valid, or to distinguish it from "insufficient AAL"
+/// and transient upstream `whoami` errors.
 pub(crate) enum OptionalSession {
     /// No session cookie / Kratos returned no session.
     None,
+    /// Upstream `whoami` (or its policy enrichment lookup) failed transiently.
+    UpstreamError,
     /// Session cookie resolves but AAL is below what whoami required.
     InsufficientAal,
     /// Valid session, with the identity fields pre-extracted.
@@ -189,6 +288,44 @@ impl OptionalSession {
     pub(crate) fn addresses(&self) -> Option<&[crate::backend::identity::VerifiableAddress]> {
         self.ok().and_then(Session::addresses)
     }
+
+    /// True when the upstream `whoami` lookup failed transiently.
+    pub(crate) fn is_upstream_error(&self) -> bool {
+        matches!(self, OptionalSession::UpstreamError)
+    }
+
+    /// True when this session owes AAL2 step-up under `policy`: either because
+    /// the identity backend already returned `InsufficientAal` or because the
+    /// resolved session fails `policy` (e.g. password-only AAL1).
+    pub(crate) fn requires_step_up(&self, policy: crate::config::SessionAssurancePolicy) -> bool {
+        match self {
+            OptionalSession::InsufficientAal => true,
+            OptionalSession::Ok { session, .. } => session.requires_second_factor_step_up(policy),
+            OptionalSession::None | OptionalSession::UpstreamError => false,
+        }
+    }
+
+    /// Return an early response when this session cannot continue as anonymous
+    /// or authenticated: renders [`auth_unavailable_boundary`] on
+    /// [`OptionalSession::UpstreamError`] or redirects to AAL2 step-up when
+    /// [`Self::requires_step_up`] holds.
+    pub(crate) fn step_up_or_error(
+        &self,
+        state: &AppState,
+        locale: &crate::locale::LanguageIdentifier,
+        retry_href: &str,
+        step_up_return_to: &str,
+    ) -> Option<Response> {
+        if self.is_upstream_error() {
+            return Some(auth_unavailable_boundary(state, locale, retry_href));
+        }
+        if self.requires_step_up(state.cfg.auth.session_assurance_policy) {
+            return Some(
+                Redirect::to(&crate::auth::aal2_step_up_url(step_up_return_to)).into_response(),
+            );
+        }
+        None
+    }
 }
 
 /// Project a [`WhoamiOutcome`] into [`OptionalSession`], pre-extracting identity fields on `Ok`.
@@ -207,30 +344,36 @@ fn optional_session_from_outcome(outcome: WhoamiOutcome) -> OptionalSession {
     }
 }
 
-/// Free-function form of [`OptionalSession`] for helpers not running inside an extractor; consults the
-/// middleware-cached whoami first, falling back to a direct [`IdentityBackend::whoami`] on a cache miss.
+/// Render the standard auth-service-unavailable error boundary for handlers
+/// that receive [`OptionalSession::UpstreamError`].
+pub(crate) fn auth_unavailable_boundary(
+    state: &AppState,
+    locale: &crate::locale::LanguageIdentifier,
+    retry_href: &str,
+) -> Response {
+    crate::render_error_boundary(
+        state,
+        locale,
+        &crate::i18n::lookup(locale, "error-boundary-auth-unavailable-title"),
+        &crate::i18n::lookup(locale, "error-boundary-auth-unavailable-body"),
+        retry_href,
+        crate::i18n::lookup(locale, "error-boundary-cta-try-again"),
+    )
+    .into_response()
+}
+
+/// Free-function form of [`OptionalSession`] for helpers not running inside an extractor; delegates
+/// to [`resolve_whoami`] and surfaces upstream transport errors as [`OptionalSession::UpstreamError`].
 pub(crate) async fn optional_session(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     extensions: &axum::http::Extensions,
 ) -> OptionalSession {
-    if let Some(outcome) = cached_whoami(extensions) {
-        return optional_session_from_outcome(outcome);
-    }
-    // No Kratos session cookie means whoami is a guaranteed 401; skip the round-trip.
-    if !state.identity.has_session_cookie(headers) {
-        return OptionalSession::None;
-    }
-    let cookie = cookies::cookie_header(headers);
-    match state
-        .identity
-        .whoami((!cookie.is_empty()).then_some(cookie.as_str()))
-        .await
-    {
+    match resolve_whoami(state, headers, extensions).await {
         Ok(outcome) => optional_session_from_outcome(outcome),
         Err(e) => {
-            tracing::warn!(error = ?e, "optional_session: whoami transport error, treating as None");
-            OptionalSession::None
+            tracing::warn!(error = ?e, "optional_session: whoami transport error");
+            OptionalSession::UpstreamError
         }
     }
 }
@@ -366,61 +509,4 @@ pub(crate) fn verify_csrf_or_forbid(
         return Some(forbid_response());
     }
     None
-}
-
-#[cfg(test)]
-mod tests {
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode, header};
-    use tower::ServiceExt as _;
-
-    use crate::backend::identity::WhoamiOutcome;
-    use crate::config::AppConfig;
-    use crate::orgs::middleware::CachedWhoami;
-    use crate::state::AppState;
-
-    async fn location(uri: &str, outcome: WhoamiOutcome) -> String {
-        let cfg = AppConfig::test_fixture();
-        let db = crate::db::test_pool().await;
-        let identity = crate::backend::build_identity(
-            &cfg,
-            &db,
-            &crate::secrets::Secrets::single(&[0x42; 32]),
-        );
-        let router =
-            crate::admin::router().with_state(AppState::for_test(cfg, db, identity, &[0x42; 32]));
-        let mut req = Request::get(uri).body(Body::empty()).unwrap();
-        req.extensions_mut()
-            .insert(CachedWhoami(std::sync::Arc::new(outcome)));
-        let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{uri}");
-        resp.headers()[header::LOCATION]
-            .to_str()
-            .unwrap()
-            .to_string()
-    }
-
-    #[tokio::test]
-    async fn scoped_admin_login_redirect_keeps_the_org_query() {
-        assert_eq!(
-            location("/admin/clients?org=acme", WhoamiOutcome::None).await,
-            "/login?return_to=%2Fadmin%2Fclients%3Forg%3Dacme"
-        );
-    }
-
-    #[tokio::test]
-    async fn scoped_admin_step_up_redirect_keeps_the_org_query() {
-        assert_eq!(
-            location("/admin/clients?org=acme", WhoamiOutcome::InsufficientAal).await,
-            "/login?aal=aal2&return_to=%2Fadmin%2Fclients%3Forg%3Dacme"
-        );
-    }
-
-    #[tokio::test]
-    async fn admin_login_redirect_keeps_the_query() {
-        assert_eq!(
-            location("/admin/status?org=acme", WhoamiOutcome::None).await,
-            "/login?return_to=%2Fadmin%2Fstatus%3Forg%3Dacme"
-        );
-    }
 }

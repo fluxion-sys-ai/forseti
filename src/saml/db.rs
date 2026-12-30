@@ -273,6 +273,25 @@ pub async fn links_for_identity(db: &DbPool, identity_id: &str) -> anyhow::Resul
     Ok(rows)
 }
 
+/// Distinct identities linked to this address. A full batch must not be treated as exhaustive.
+#[cfg(feature = "identity-ory")]
+pub(crate) async fn identities_for_email(
+    db: &DbPool,
+    email: &str,
+    limit: i64,
+) -> anyhow::Result<Vec<String>> {
+    let email = email.to_owned();
+    let ids = db_interact!(db, |conn| {
+        saml_links::table
+            .filter(saml_links::email.eq(&email))
+            .select(saml_links::identity_id)
+            .distinct()
+            .limit(limit)
+            .load(conn)
+    })?;
+    Ok(ids)
+}
+
 /// Stale-link cleanup when the Kratos identity behind a link is gone.
 pub async fn delete_link(db: &DbPool, org_id: &str, email: &str) -> anyhow::Result<()> {
     let o = org_id.to_string();

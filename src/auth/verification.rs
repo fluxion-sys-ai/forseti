@@ -6,9 +6,7 @@ use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::backend::IdentityBackend;
-use crate::backend::identity::FlowInit;
-use crate::backend::identity::FlowKind;
-use crate::backend::identity::FlowOutcome;
+use crate::backend::identity::{FlowInit, FlowKind, FlowOutcome, PrivilegedReason};
 use crate::cookies;
 use crate::extractors::OptionalSession;
 use crate::flow_view::*;
@@ -87,8 +85,9 @@ pub(crate) async fn verification(
                 is_logged_in,
             )
         }
-        FlowOutcome::Init | FlowOutcome::Privileged(_) => {
-            Redirect::to(&init_url(query.return_to.as_deref())).into_response()
+        FlowOutcome::Init => Redirect::to(&init_url(query.return_to.as_deref())).into_response(),
+        FlowOutcome::Privileged(reason) => {
+            Redirect::to(&privileged_redirect_url(flow_id, reason)).into_response()
         }
         FlowOutcome::Reinit { return_to } => {
             let return_to = crate::auth::restart_return_to(
@@ -110,6 +109,20 @@ pub(crate) async fn verification(
             )
             .into_response()
         }
+    }
+}
+
+fn privileged_redirect_url(flow_id: Option<&str>, reason: PrivilegedReason) -> String {
+    let target = match flow_id {
+        Some(id) => format!("/verification?flow={}", crate::web::urlencode(id)),
+        None => "/verification".to_string(),
+    };
+    match reason {
+        PrivilegedReason::Aal2Required => crate::auth::aal2_step_up_url(&target),
+        PrivilegedReason::SessionRefresh => format!(
+            "/login?refresh=true&return_to={}",
+            crate::web::urlencode(&target)
+        ),
     }
 }
 
@@ -196,5 +209,27 @@ mod tests {
         );
         assert_eq!(continue_href(&cfg(), "passed_challenge", None), None);
         assert_eq!(continue_href(&cfg(), "passed_challenge", Some("/")), None);
+    }
+
+    #[test]
+    fn verification_privileged_errors_preserve_flow_id_for_refresh_and_aal2() {
+        use super::{PrivilegedReason, privileged_redirect_url};
+
+        assert_eq!(
+            privileged_redirect_url(Some("f1"), PrivilegedReason::SessionRefresh),
+            "/login?refresh=true&return_to=%2Fverification%3Fflow%3Df1"
+        );
+        assert_eq!(
+            privileged_redirect_url(None, PrivilegedReason::SessionRefresh),
+            "/login?refresh=true&return_to=%2Fverification"
+        );
+        assert_eq!(
+            privileged_redirect_url(Some("f1"), PrivilegedReason::Aal2Required),
+            "/login?aal=aal2&return_to=%2Fverification%3Fflow%3Df1"
+        );
+        assert_eq!(
+            privileged_redirect_url(None, PrivilegedReason::Aal2Required),
+            "/login?aal=aal2&return_to=%2Fverification"
+        );
     }
 }

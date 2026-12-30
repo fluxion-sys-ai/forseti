@@ -420,12 +420,17 @@ fn org_lock(org_id: String) -> _ {
 macro_rules! lock_for_join {
     ($c:expr, $org:expr) => {{
         let found = org_lock($org.to_string()).execute($c)? > 0;
-        if found && $org != super::DEFAULT_ORG_ID {
-            org_lock(super::DEFAULT_ORG_ID.to_string()).execute($c)?;
+        if found && $org != crate::orgs::DEFAULT_ORG_ID {
+            org_lock(crate::orgs::DEFAULT_ORG_ID.to_string()).execute($c)?;
         }
         found
     }};
 }
+
+pub(crate) mod direct;
+
+#[cfg(test)]
+use direct::{AddMemberOutcome, DirectMemberTarget, add_member_direct, membership_cleanup_epoch};
 
 /// Creates an org together with its owner row, so none exists without an owner.
 pub async fn create_org_with_owner(
@@ -1003,20 +1008,42 @@ pub async fn remove_member(
 // so this also purges team rows.
 pub async fn remove_member_everywhere(db: &DbPool, identity_id: &str) -> anyhow::Result<usize> {
     let ident = identity_id.to_string();
-    let affected = db_interact!(db, |conn| {
-        conn.transaction::<_, diesel::result::Error, _>(|c| {
-            let n = diesel::delete(
-                organization_members::table.filter(organization_members::identity_id.eq(&ident)),
-            )
+    let affected = crate::serialized_txn!(db, usize, diesel::result::Error, |c| {
+        // The backend has already deleted the account. Take the same Default
+        // lock as direct grants before removing any memberships, even when
+        // this identity currently has none.
+        use crate::schema::organizations::membership_cleanup_epoch;
+        diesel::update(organizations::table.find(super::DEFAULT_ORG_ID))
+            .set(membership_cleanup_epoch.eq(membership_cleanup_epoch + 1_i64))
             .execute(c)?;
-            diesel::delete(saml_links::table.filter(saml_links::identity_id.eq(&ident)))
-                .execute(c)?;
-            diesel::delete(
-                org_team_members::table.filter(org_team_members::identity_id.eq(&ident)),
-            )
+        let n = diesel::delete(
+            organization_members::table.filter(organization_members::identity_id.eq(&ident)),
+        )
+        .execute(c)?;
+        diesel::delete(saml_links::table.filter(saml_links::identity_id.eq(&ident))).execute(c)?;
+        use crate::schema::{org_identity_deletions as pending, webhook_outbox as outbox};
+        use crate::webhook::{kind, state};
+        let operations = pending::table
+            .filter(pending::identity_id.eq(&ident))
+            .select(pending::operation_id);
+        // A late confirmed deletion must settle every reserved notification
+        // before the memberships and the reservation become visible as gone.
+        diesel::update(
+            outbox::table
+                .filter(outbox::event_id.eq_any(operations))
+                .filter(outbox::kind.eq(kind::SET))
+                .filter(outbox::state.eq(state::RESERVED)),
+        )
+        .set(outbox::state.eq(state::CONFIRMED))
+        .execute(c)?;
+        diesel::delete(
+            crate::schema::org_identity_deletions::table
+                .filter(crate::schema::org_identity_deletions::identity_id.eq(&ident)),
+        )
+        .execute(c)?;
+        diesel::delete(org_team_members::table.filter(org_team_members::identity_id.eq(&ident)))
             .execute(c)?;
-            Ok(n)
-        })
+        Ok(n)
     })?;
     Ok(affected)
 }
@@ -1026,6 +1053,164 @@ pub async fn remove_member_everywhere(db: &DbPool, identity_id: &str) -> anyhow:
 /// org (only member) and a co-owned org are both fine to leave.
 pub(crate) fn blocks_self_deletion(owners: i64, members: i64) -> bool {
     owners == 1 && members > 1
+}
+
+// Shared with the guarded deletion transaction; that transaction must not
+// release the Default lock between checking membership and reserving deletion.
+macro_rules! blocking_owned_orgs {
+    ($conn:expr, $ident:expr) => {{
+        use crate::schema::org_identity_deletions as pending;
+        use diesel::dsl::count_star;
+        (|| -> diesel::QueryResult<Vec<(String, String)>> {
+            let owned: Vec<String> = organization_members::table
+                .filter(organization_members::identity_id.eq($ident))
+                .filter(organization_members::role.eq(super::Role::Owner.as_str()))
+                .limit(MAX_ROWS_PER_LIST)
+                .select(organization_members::org_id)
+                .load::<String>($conn)?;
+            if owned.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            let owner_counts: Vec<(String, i64)> = organization_members::table
+                .filter(organization_members::org_id.eq_any(&owned))
+                .filter(organization_members::role.eq(super::Role::Owner.as_str()))
+                .filter(
+                    organization_members::identity_id.ne_all(
+                        pending::table
+                            .filter(pending::identity_id.ne($ident))
+                            .select(pending::identity_id),
+                    ),
+                )
+                .group_by(organization_members::org_id)
+                .select((organization_members::org_id, count_star()))
+                .load::<(String, i64)>($conn)?;
+            let member_counts: Vec<(String, i64)> = organization_members::table
+                .filter(organization_members::org_id.eq_any(&owned))
+                .group_by(organization_members::org_id)
+                .select((organization_members::org_id, count_star()))
+                .load::<(String, i64)>($conn)?;
+
+            use std::collections::HashMap;
+            let owners: HashMap<String, i64> = owner_counts.into_iter().collect();
+            let members: HashMap<String, i64> = member_counts.into_iter().collect();
+
+            let blocking: Vec<String> = owned
+                .into_iter()
+                .filter(|org_id| {
+                    blocks_self_deletion(
+                        owners.get(org_id).copied().unwrap_or(0),
+                        members.get(org_id).copied().unwrap_or(0),
+                    )
+                })
+                .collect();
+            if blocking.is_empty() {
+                return Ok(Vec::new());
+            }
+
+            organizations::table
+                .filter(organizations::id.eq_any(&blocking))
+                .select((organizations::id, organizations::name))
+                .load::<(String, String)>($conn)
+        })()
+    }};
+}
+
+/// Reserve the identity before backend deletion. An operation-specific row
+/// lets a failed request cancel its own attempt without unblocking a second
+/// deletion already in flight. Successful cleanup removes all reservations.
+pub(crate) async fn reserve_identity_deletion(
+    db: &DbPool,
+    identity_id: &str,
+    operation_id: uuid::Uuid,
+    guard_owner: bool,
+    force: bool,
+) -> anyhow::Result<Vec<String>> {
+    reserve_identity_deletion_with_notifications(
+        db,
+        identity_id,
+        operation_id,
+        guard_owner,
+        force,
+        Vec::new(),
+    )
+    .await
+}
+
+#[derive(Debug)]
+pub(crate) struct DeletionOutboxInsert;
+
+impl std::fmt::Display for DeletionOutboxInsert {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("writing reserved deletion notifications")
+    }
+}
+
+pub(crate) async fn reserve_identity_deletion_with_notifications(
+    db: &DbPool,
+    identity_id: &str,
+    operation_id: uuid::Uuid,
+    guard_owner: bool,
+    force: bool,
+    notifications: Vec<crate::webhook::NewOutboxRow>,
+) -> anyhow::Result<Vec<String>> {
+    use crate::schema::{org_identity_deletions as pending, webhook_outbox as outbox};
+
+    let ident = identity_id.to_string();
+    let op = operation_id.to_string();
+    let next_check = crate::db::rfc3339(Utc::now() + ChronoDuration::minutes(5));
+    let names = crate::serialized_txn!(db, Vec<String>, anyhow::Error, |c| {
+        if org_lock(super::DEFAULT_ORG_ID.to_string()).execute(c)? == 0 {
+            return Err(diesel::result::Error::NotFound.into());
+        }
+        let names: Vec<String> = if guard_owner {
+            blocking_owned_orgs!(c, &ident)?
+                .into_iter()
+                .map(|(_, name)| name)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if names.is_empty() || force {
+            diesel::insert_into(pending::table)
+                .values((
+                    pending::operation_id.eq(&op),
+                    pending::identity_id.eq(&ident),
+                    pending::next_check_at.eq(&next_check),
+                ))
+                .execute(c)?;
+            if !notifications.is_empty() {
+                diesel::insert_into(outbox::table)
+                    .values(&notifications)
+                    .execute(c)
+                    .map_err(|error| anyhow::Error::new(error).context(DeletionOutboxInsert))?;
+            }
+        }
+        Ok(names)
+    })?;
+    Ok(names)
+}
+
+pub(crate) async fn cancel_identity_deletion(
+    db: &DbPool,
+    operation_id: uuid::Uuid,
+) -> anyhow::Result<()> {
+    use crate::schema::{org_identity_deletions as pending, webhook_outbox as outbox};
+    use crate::webhook::{kind, state};
+    let op = operation_id.to_string();
+    crate::serialized_txn!(db, (), diesel::result::Error, |c| {
+        diesel::update(
+            outbox::table
+                .filter(outbox::event_id.eq(&op))
+                .filter(outbox::kind.eq(kind::SET))
+                .filter(outbox::state.eq(state::RESERVED)),
+        )
+        .set(outbox::state.eq(state::ABORTED))
+        .execute(c)?;
+        diesel::delete(pending::table.find(&op)).execute(c)?;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 /// Orgs where `identity_id` is the sole owner AND another member exists,
@@ -1038,55 +1223,8 @@ pub async fn orgs_where_sole_owner_with_other_members(
     db: &DbPool,
     identity_id: &str,
 ) -> anyhow::Result<Vec<(String, String)>> {
-    use diesel::dsl::count_star;
-
     let ident = identity_id.to_string();
-    db_interact!(db, |conn| {
-        let owned: Vec<String> = organization_members::table
-            .filter(organization_members::identity_id.eq(&ident))
-            .filter(organization_members::role.eq(super::Role::Owner.as_str()))
-            .limit(MAX_ROWS_PER_LIST)
-            .select(organization_members::org_id)
-            .load::<String>(conn)?;
-        if owned.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        let owner_counts: Vec<(String, i64)> = organization_members::table
-            .filter(organization_members::org_id.eq_any(&owned))
-            .filter(organization_members::role.eq(super::Role::Owner.as_str()))
-            .group_by(organization_members::org_id)
-            .select((organization_members::org_id, count_star()))
-            .load::<(String, i64)>(conn)?;
-        let member_counts: Vec<(String, i64)> = organization_members::table
-            .filter(organization_members::org_id.eq_any(&owned))
-            .group_by(organization_members::org_id)
-            .select((organization_members::org_id, count_star()))
-            .load::<(String, i64)>(conn)?;
-
-        use std::collections::HashMap;
-        let owners: HashMap<String, i64> = owner_counts.into_iter().collect();
-        let members: HashMap<String, i64> = member_counts.into_iter().collect();
-
-        let blocking: Vec<String> = owned
-            .into_iter()
-            .filter(|org_id| {
-                blocks_self_deletion(
-                    owners.get(org_id).copied().unwrap_or(0),
-                    members.get(org_id).copied().unwrap_or(0),
-                )
-            })
-            .collect();
-        if blocking.is_empty() {
-            return Ok(Vec::new());
-        }
-
-        organizations::table
-            .filter(organizations::id.eq_any(&blocking))
-            .select((organizations::id, organizations::name))
-            .load::<(String, String)>(conn)
-    })
-    .map_err(Into::into)
+    db_interact!(db, |c| { blocking_owned_orgs!(c, &ident) }).map_err(Into::into)
 }
 
 /// A demotion also deletes the pending owner invites the person sent.
@@ -1725,6 +1863,281 @@ mod tests {
         assert_eq!(slugify(""), "org");
         assert_eq!(slugify("!!!"), "org");
         assert_eq!(slugify("---hi---"), "hi");
+    }
+
+    async fn add_member_direct_fixture(
+        db: &DbPool,
+        org: &str,
+        id: &str,
+        role: crate::orgs::Role,
+        actor: &str,
+        operator: bool,
+    ) -> anyhow::Result<AddMemberOutcome> {
+        add_member_direct(
+            db,
+            org,
+            DirectMemberTarget {
+                id,
+                operator,
+                cleanup_epoch: membership_cleanup_epoch(db).await?,
+            },
+            role,
+            actor,
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn add_member_direct_preserves_pending_invites_and_drops_default_member() {
+        use crate::orgs::{DEFAULT_ORG_ID, Role};
+
+        let db = test_pool().await;
+        create_org(&db, "o1", "acme", "Acme", None).await.unwrap();
+        create_org(&db, "o2", "other", "Other", None).await.unwrap();
+        add_member_race_safe(&db, "owner-1", "o1", Role::Owner)
+            .await
+            .unwrap();
+        add_member_race_safe(&db, "owner-2", "o2", Role::Owner)
+            .await
+            .unwrap();
+        // The Default floor row may change, but team assignments and invites are not revoked.
+        add_member_race_safe(&db, "target-1", DEFAULT_ORG_ID, Role::Member)
+            .await
+            .unwrap();
+        let team = crate::orgs::teams::create_team(&db, DEFAULT_ORG_ID, "Ops", None)
+            .await
+            .unwrap();
+        crate::orgs::teams::add_member(&db, DEFAULT_ORG_ID, &team.id, "target-1")
+            .await
+            .unwrap();
+        assert!(
+            insert_invite(
+                &db,
+                "tok-o1",
+                "o1",
+                "bob@example.com",
+                Role::Member,
+                Some("owner-1"),
+                7,
+            )
+            .await
+            .unwrap()
+        );
+        assert!(
+            insert_invite(
+                &db,
+                "tok-o2",
+                "o2",
+                "bob@example.com",
+                Role::Member,
+                Some("owner-2"),
+                7,
+            )
+            .await
+            .unwrap()
+        );
+
+        let outcome =
+            add_member_direct_fixture(&db, "o1", "target-1", Role::Member, "owner-1", false)
+                .await
+                .unwrap();
+        assert_eq!(outcome, AddMemberOutcome::Added);
+
+        let row = find_member(&db, "target-1", "o1").await.unwrap().unwrap();
+        assert_eq!(row.role, "member");
+        assert_eq!(row.added_by.as_deref(), Some("owner-1"));
+        assert!(
+            find_member(&db, "target-1", DEFAULT_ORG_ID)
+                .await
+                .unwrap()
+                .is_none(),
+            "Default floor member row should be dropped on named-org direct add"
+        );
+        assert_eq!(
+            crate::orgs::teams::team_member_ids(&db, &team.id)
+                .await
+                .unwrap(),
+            ["target-1"]
+        );
+        assert!(
+            list_org_invites(&db, "o1").await.unwrap().len() == 1,
+            "pending invite in target org must remain untouched"
+        );
+        assert_eq!(
+            list_org_invites(&db, "o2").await.unwrap().len(),
+            1,
+            "pending invite in another org must remain untouched"
+        );
+    }
+
+    #[tokio::test]
+    async fn direct_add_refuses_reserved_accounts_and_a_successful_grant_blocks_sole_owner_deletion()
+     {
+        use crate::orgs::Role;
+
+        let db = test_pool().await;
+        create_org(&db, "o1", "acme", "Acme", None).await.unwrap();
+        add_member_race_safe(&db, "owner", "o1", Role::Owner)
+            .await
+            .unwrap();
+        let outgoing = uuid::Uuid::new_v4();
+        let retry = uuid::Uuid::new_v4();
+        for op in [outgoing, retry] {
+            assert!(
+                reserve_identity_deletion(&db, "owner", op, true, false)
+                    .await
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        cancel_identity_deletion(&db, outgoing).await.unwrap();
+        assert_eq!(
+            add_member_direct_fixture(&db, "o1", "target", Role::Member, "owner", false)
+                .await
+                .unwrap(),
+            AddMemberOutcome::DeletionPending
+        );
+        cancel_identity_deletion(&db, retry).await.unwrap();
+        let target_removal = uuid::Uuid::new_v4();
+        reserve_identity_deletion(&db, "target", target_removal, true, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            add_member_direct_fixture(&db, "o1", "target", Role::Member, "owner", false)
+                .await
+                .unwrap(),
+            AddMemberOutcome::DeletionPending
+        );
+        cancel_identity_deletion(&db, target_removal).await.unwrap();
+        assert_eq!(
+            add_member_direct_fixture(&db, "o1", "target", Role::Member, "owner", false)
+                .await
+                .unwrap(),
+            AddMemberOutcome::Added
+        );
+        let refused = uuid::Uuid::new_v4();
+        assert_eq!(
+            reserve_identity_deletion(&db, "owner", refused, true, false)
+                .await
+                .unwrap(),
+            ["Acme"]
+        );
+        assert_eq!(
+            add_member_direct_fixture(&db, "o1", "co-owner", Role::Owner, "owner", false)
+                .await
+                .unwrap(),
+            AddMemberOutcome::Added,
+            "refused deletion must not leave a reservation"
+        );
+        assert!(
+            reserve_identity_deletion(&db, "owner", uuid::Uuid::new_v4(), true, false)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            reserve_identity_deletion(&db, "co-owner", uuid::Uuid::new_v4(), true, false)
+                .await
+                .unwrap(),
+            ["Acme"],
+            "a co-owner already deleting their account cannot count as the survivor"
+        );
+    }
+
+    #[tokio::test]
+    async fn add_member_direct_rejects_a_snapshot_older_than_account_cleanup() {
+        use crate::orgs::Role;
+
+        let db = test_pool().await;
+        create_org(&db, "o1", "acme", "Acme", None).await.unwrap();
+        add_member_race_safe(&db, "actor", "o1", Role::Owner)
+            .await
+            .unwrap();
+        let cleanup_epoch = membership_cleanup_epoch(&db).await.unwrap();
+        assert_eq!(remove_member_everywhere(&db, "target").await.unwrap(), 0);
+
+        let result = add_member_direct(
+            &db,
+            "o1",
+            DirectMemberTarget {
+                id: "target",
+                operator: false,
+                cleanup_epoch,
+            },
+            Role::Owner,
+            "actor",
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, AddMemberOutcome::StaleIdentityLookup);
+        assert!(find_member(&db, "target", "o1").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn add_member_direct_enforces_invariants() {
+        use crate::orgs::{DEFAULT_ORG_ID, Role};
+
+        let db = test_pool().await;
+        create_org(&db, "o1", "acme", "Acme", None).await.unwrap();
+        add_member_race_safe(&db, "owner-1", "o1", Role::Owner)
+            .await
+            .unwrap();
+        add_member_race_safe(&db, "member-1", "o1", Role::Member)
+            .await
+            .unwrap();
+        // Target is an Owner of Default — must never lose Default ownership when added to o1.
+        add_member_race_safe(&db, "default-owner", DEFAULT_ORG_ID, Role::Owner)
+            .await
+            .unwrap();
+
+        let added =
+            add_member_direct_fixture(&db, "o1", "default-owner", Role::Owner, "owner-1", false)
+                .await
+                .unwrap();
+        assert_eq!(added, AddMemberOutcome::Added);
+        assert_eq!(
+            find_member(&db, "default-owner", DEFAULT_ORG_ID)
+                .await
+                .unwrap()
+                .map(|m| m.role),
+            Some("owner".to_string()),
+            "Default Owner row must never be dropped"
+        );
+
+        // Adding an existing owner as member must return AlreadyMember without demoting them.
+        let dup =
+            add_member_direct_fixture(&db, "o1", "default-owner", Role::Member, "owner-1", false)
+                .await
+                .unwrap();
+        assert_eq!(dup, AddMemberOutcome::AlreadyMember);
+        assert_eq!(
+            find_member(&db, "default-owner", "o1")
+                .await
+                .unwrap()
+                .map(|m| m.role),
+            Some("owner".to_string())
+        );
+
+        // Non-owner actor is rejected inside the txn.
+        let not_owner =
+            add_member_direct_fixture(&db, "o1", "stranger", Role::Member, "member-1", false)
+                .await
+                .unwrap();
+        assert_eq!(not_owner, AddMemberOutcome::NotOwner);
+        assert!(find_member(&db, "stranger", "o1").await.unwrap().is_none());
+
+        // Missing org returns OrgGone.
+        let gone = add_member_direct_fixture(
+            &db,
+            "missing-org",
+            "stranger",
+            Role::Member,
+            "owner-1",
+            false,
+        )
+        .await
+        .unwrap();
+        assert_eq!(gone, AddMemberOutcome::OrgGone);
     }
 
     #[tokio::test]
@@ -2623,6 +3036,69 @@ mod tests {
             let (org, ident) = (format!("org-{id}"), format!("ident-{id}"));
             create_org(&one, &org, &org, "Acme", None).await.unwrap();
             (one, two, org, ident)
+        }
+
+        #[tokio::test]
+        #[ignore = "needs FORSETI_TEST_POSTGRES_URL"]
+        async fn direct_add_and_account_cleanup_serialize_in_both_orders() {
+            let (one, two, org, ident) = two_pools_and_an_org().await;
+            let owner = format!("{ident}-owner");
+            add_member_race_safe(&one, &owner, &org, Role::Owner)
+                .await
+                .unwrap();
+            for cleanup_first in [true, false] {
+                add_member_race_safe(&one, &ident, DEFAULT_ORG_ID, Role::Member)
+                    .await
+                    .unwrap();
+                let cleanup_epoch = membership_cleanup_epoch(&one).await.unwrap();
+                // Both writers must pass the Default row before touching this membership.
+                let mut gate = Gate::hold(&format!(
+                    "SELECT 1 FROM organization_members WHERE org_id = '{DEFAULT_ORG_ID}' AND identity_id = '{ident}' FOR UPDATE"
+                ));
+                let add = || {
+                    let (db, org, ident, owner) =
+                        (one.clone(), org.clone(), ident.clone(), owner.clone());
+                    tokio::spawn(async move {
+                        add_member_direct(
+                            &db,
+                            &org,
+                            DirectMemberTarget {
+                                id: &ident,
+                                operator: false,
+                                cleanup_epoch,
+                            },
+                            Role::Owner,
+                            &owner,
+                        )
+                        .await
+                    })
+                };
+                let cleanup = || {
+                    let (db, ident) = (two.clone(), ident.clone());
+                    tokio::spawn(async move { remove_member_everywhere(&db, &ident).await })
+                };
+                let (grant, removed) = if cleanup_first {
+                    let removed = cleanup();
+                    gate.until_blocked(1, || removed.is_finished()).await;
+                    (add(), removed)
+                } else {
+                    let grant = add();
+                    gate.until_blocked(1, || grant.is_finished()).await;
+                    (grant, cleanup())
+                };
+                gate.until_blocked(2, || grant.is_finished() || removed.is_finished())
+                    .await;
+                gate.release();
+                let expected = if cleanup_first {
+                    AddMemberOutcome::StaleIdentityLookup
+                } else {
+                    AddMemberOutcome::Added
+                };
+                assert_eq!(grant.await.unwrap().unwrap(), expected);
+                assert_eq!(removed.await.unwrap().unwrap(), 1);
+                assert!(list_memberships(&one, &ident).await.unwrap().is_empty());
+            }
+            delete_org(&one, &org).await.unwrap();
         }
 
         #[tokio::test]

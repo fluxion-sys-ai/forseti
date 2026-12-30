@@ -104,6 +104,27 @@ fn themed_chrome(state: &AppState, org: &Org, chrome: PageChrome) -> PageChrome 
     ))
 }
 
+/// Relative `/join/confirm?org=...` path carrying any sanitized `return_to`
+/// (other than `/`) and `client_id` across login / AAL2 step-up round-trips.
+fn join_confirm_target(
+    cfg: &crate::config::AppConfig,
+    org: &str,
+    return_to: Option<&str>,
+    client_id: Option<&str>,
+) -> String {
+    let mut target = format!("/join/confirm?org={}", crate::web::urlencode(org));
+    if let Some(rt) = return_to.filter(|s| !s.is_empty()) {
+        let safe = crate::web::safe_return_to(cfg, rt);
+        if safe != "/" {
+            target.push_str(&format!("&return_to={}", crate::web::urlencode(safe)));
+        }
+    }
+    if let Some(cid) = client_id.filter(|s| !s.is_empty()) {
+        target.push_str(&format!("&client_id={}", crate::web::urlencode(cid)));
+    }
+    target
+}
+
 /// `GET /join/confirm?org=<slug>`: idempotent confirmation page only; the
 /// membership write is gated behind the POST handler so it's CSRF-protected.
 ///
@@ -126,26 +147,27 @@ async fn join_confirm_get(
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
 
-    let session = match session {
-        OptionalSession::Ok { session, .. } => Some(*session),
-        _ => None,
-    };
+    let join_target = join_confirm_target(
+        &state.cfg,
+        &slug,
+        q.return_to.as_deref(),
+        q.client_id.as_deref(),
+    );
+    if let Some(resp) = session.step_up_or_error(&state, &locale, &join_target, &join_target) {
+        return resp;
+    }
 
-    let Some(session) = session else {
-        let mut join_target = format!(
-            "{}/join/confirm?org={}",
+    let Some(session) = session.ok() else {
+        let join_target = format!(
+            "{}{}",
             state.cfg.self_.url.trim_end_matches('/'),
-            crate::web::urlencode(&slug)
+            join_confirm_target(
+                &state.cfg,
+                &slug,
+                q.return_to.as_deref(),
+                q.client_id.as_deref(),
+            ),
         );
-        if let Some(rt) = q.return_to.as_deref().filter(|s| !s.is_empty()) {
-            let safe = crate::web::safe_return_to(&state.cfg, rt);
-            if safe != "/" {
-                join_target.push_str(&format!("&return_to={}", crate::web::urlencode(safe)));
-            }
-        }
-        if let Some(cid) = q.client_id.as_deref().filter(|s| !s.is_empty()) {
-            join_target.push_str(&format!("&client_id={}", crate::web::urlencode(cid)));
-        }
         let (register_url, sign_in_url) = if state.identity.registration_enabled() {
             let url = state.identity.flow_init_url(
                 FlowKind::Registration,
@@ -224,6 +246,7 @@ async fn join_confirm_post(
     State(state): State<AppState>,
     actx: AuditCtx,
     session: OptionalSession,
+    ReqLocale(locale): ReqLocale,
     CsrfForm(form): CsrfForm<JoinConfirmForm>,
 ) -> Response {
     if form.org.is_empty() {
@@ -232,15 +255,21 @@ async fn join_confirm_post(
     let Some(org) = resolve_signup_org(&state.db, &form.org).await else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
     };
-    let session = match session {
-        OptionalSession::Ok { session, .. } => *session,
-        _ => {
-            return Redirect::to(&format!(
-                "/join/confirm?org={}",
-                crate::web::urlencode(&form.org)
-            ))
-            .into_response();
-        }
+    let join_target = join_confirm_target(
+        &state.cfg,
+        &form.org,
+        form.return_to.as_deref(),
+        form.client_id.as_deref(),
+    );
+    if let Some(resp) = session.step_up_or_error(&state, &locale, &join_target, &join_target) {
+        return resp;
+    }
+    let Some(session) = session.ok() else {
+        return Redirect::to(&format!(
+            "/join/confirm?org={}",
+            crate::web::urlencode(&form.org)
+        ))
+        .into_response();
     };
     let (identity_id, session_email) = session.principal();
     if orgs::org_role(&state.db, &identity_id, &org.id)
@@ -554,5 +583,92 @@ mod confirm_page_tests {
         assert_eq!(crate::orgs::org_role(h.db(), "ident-1", "o1").await, None);
         let added = h.audit(crate::audit::action::ORG_MEMBER_ADDED).await;
         assert!(added.is_empty());
+    }
+
+    #[tokio::test]
+    async fn join_confirm_get_and_post_enforce_session_assurance_policy() {
+        use crate::config::SessionAssurancePolicy;
+        use crate::orgs::test_harness::Actor;
+
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let h = OrgHarness::with_config(cfg).await;
+        anonymous_page(&h).await;
+
+        let mut pw_actor = Actor::new("ident-pw", "pw@acme.test");
+        pw_actor.auth_method = Some("password".into());
+
+        // GET /join/confirm with password-only AAL1 -> step-up preserving org, safe return_to, client_id.
+        let get_resp = h
+            .get(
+                "/join/confirm?org=acme&return_to=%2Foauth%2Flogin%3Flogin_challenge%3Dc1&client_id=app1",
+                &pw_actor,
+            )
+            .await;
+        assert_eq!(get_resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            get_resp.location(),
+            Some(
+                "/login?aal=aal2&return_to=%2Fjoin%2Fconfirm%3Forg%3Dacme%26return_to%3D%252Foauth%252Flogin%253Flogin_challenge%253Dc1%26client_id%3Dapp1"
+            )
+        );
+
+        // POST /join/confirm with password-only AAL1 -> step-up and no membership written.
+        let post_resp = h
+            .post_form(
+                "/join/confirm",
+                &pw_actor,
+                &[
+                    ("org", "acme"),
+                    ("return_to", "/oauth/login?login_challenge=c1"),
+                    ("client_id", "app1"),
+                ],
+            )
+            .await;
+        assert_eq!(post_resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            post_resp.location(),
+            Some(
+                "/login?aal=aal2&return_to=%2Fjoin%2Fconfirm%3Forg%3Dacme%26return_to%3D%252Foauth%252Flogin%253Flogin_challenge%253Dc1%26client_id%3Dapp1"
+            )
+        );
+        assert_eq!(crate::orgs::org_role(h.db(), "ident-pw", "o1").await, None);
+
+        // Passkey AAL1 actor proceeds on both GET and POST.
+        let mut pk_actor = Actor::new("ident-pk", "pk@acme.test");
+        pk_actor.auth_method = Some("passkey".into());
+        let get_ok = h.get("/join/confirm?org=acme", &pk_actor).await;
+        assert_eq!(get_ok.status, StatusCode::OK);
+        let post_ok = h
+            .post_form("/join/confirm", &pk_actor, &[("org", "acme")])
+            .await;
+        assert_eq!(post_ok.status, StatusCode::SEE_OTHER);
+        assert_eq!(
+            crate::orgs::org_role(h.db(), "ident-pk", "o1").await,
+            Some(crate::orgs::Role::Member)
+        );
+
+        // Upstream whoami error renders auth-unavailable error boundary on GET & POST without joining.
+        let mut err_actor = Actor::new("ident-err", "err@acme.test");
+        err_actor.upstream_error = true;
+        let get_err = h.get("/join/confirm?org=acme", &err_actor).await;
+        assert_eq!(get_err.status, StatusCode::OK);
+        assert!(get_err.location().is_none());
+        assert!(
+            get_err.body.contains(r#"href="/join/confirm?org=acme""#),
+            "{}",
+            get_err.body
+        );
+        let post_err = h
+            .post_form("/join/confirm", &err_actor, &[("org", "acme")])
+            .await;
+        assert_eq!(post_err.status, StatusCode::OK);
+        assert!(post_err.location().is_none());
+        assert!(
+            post_err.body.contains(r#"href="/join/confirm?org=acme""#),
+            "{}",
+            post_err.body
+        );
+        assert_eq!(crate::orgs::org_role(h.db(), "ident-err", "o1").await, None);
     }
 }

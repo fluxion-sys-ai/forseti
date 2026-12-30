@@ -46,7 +46,7 @@ settings-profile-public-label-username = Nombre de usuario
 settings-profile-username-heading = Nombre de usuario
 settings-profile-username-saved = Nombre de usuario guardado.
 settings-profile-username-save = Guardar nombre de usuario
-settings-profile-local-handle-hint = Este nombre de usuario es local de Forseti. Cambiarlo no modifica el nombre de usuario que se comparte con las aplicaciones. Puedes cambiar el nombre local una vez cada 30 días; nadie más puede usar un nombre que hayas dejado libre.
+settings-profile-local-handle-hint = Este nombre de usuario es local de Fluxion. Cambiarlo no modifica el nombre de usuario que se comparte con las aplicaciones. Puedes cambiar el nombre local una vez cada 30 días; nadie más puede usar un nombre que hayas dejado libre.
 settings-profile-username-hint = Letras, dígitos, puntos, guiones bajos y guiones. Las aplicaciones que crean una cuenta para ti pueden usarlo como tu nombre de usuario allí. Déjalo vacío y no se compartirá ningún nombre de usuario. Solo puedes cambiarlo cada 30 días, y un nombre de usuario que liberes no podrá tomarlo nadie más.
 settings-profile-public-label-bio = Biografía
 settings-profile-public-label-location = Ubicación
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Guárdelos ahora.
 settings-2fa-recovery-save-suffix = Guárdelos en un lugar seguro. Un gestor de contraseñas funciona bien.
 settings-2fa-recovery-save-suffix-once = No se volverán a mostrar. Guárdelos en un lugar seguro. Un gestor de contraseñas funciona bien.
 settings-2fa-recovery-not-offered = Los códigos de recuperación no están disponibles actualmente en su servidor.
+settings-2fa-recovery-after-2fa = Configure primero una aplicación de autenticación o una llave de seguridad para poder generar códigos de recuperación.
 settings-2fa-webauthn-heading = Llaves de seguridad y passkeys
 settings-2fa-webauthn-desc = Use una llave de hardware (YubiKey, Titan) o un passkey de plataforma (Touch ID, Windows Hello) como segundo factor.
 settings-2fa-webauthn-remove-fallback = Eliminar llave de seguridad
 settings-2fa-webauthn-not-enabled = Su administrador no ha activado la compatibilidad con passkey.
+settings-2fa-webauthn-after-2fa = Configure primero una aplicación de autenticación o una llave de seguridad para administrar las passkeys.
 settings-2fa-back = Volver a la configuración
 
 # Subpágina de sesiones

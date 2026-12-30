@@ -40,8 +40,13 @@ pub enum SecretReveal {
     RecoveryCode { code: String, link: String },
     /// `/admin/hosts` enroll / rotate: `host_id` plus the raw host secret (shown once; only the hash is persisted).
     HostSecret { host_id: String, secret: String },
-    /// `/claim-email` mint: 8-character code + the target identity id the confirm step deletes on match.
-    ClaimEmailCode { code: String, identity_id: String },
+    /// `/claim-email` mint: 8-character code + the target identity id and normalized email the confirm step verifies and deletes on match.
+    ClaimEmailCode {
+        code: String,
+        identity_id: String,
+        #[serde(default)]
+        email: String,
+    },
 }
 
 #[derive(Insertable)]
@@ -441,6 +446,7 @@ pub(crate) mod tests {
         let reveal = SecretReveal::ClaimEmailCode {
             code: "123456".to_string(),
             identity_id: "id".to_string(),
+            email: "user@example.com".to_string(),
         };
         store_secret_reveal(db, TTL, reveal).await.unwrap()
     }

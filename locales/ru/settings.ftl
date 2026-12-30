@@ -46,7 +46,7 @@ settings-profile-public-label-username = Имя пользователя
 settings-profile-username-heading = Имя пользователя
 settings-profile-username-saved = Имя пользователя сохранено.
 settings-profile-username-save = Сохранить имя пользователя
-settings-profile-local-handle-hint = Это локальное имя пользователя Forseti. Его изменение не влияет на имя пользователя, передаваемое приложениям. Локальное имя можно менять раз в 30 дней; освобождённое имя не сможет занять другой пользователь.
+settings-profile-local-handle-hint = Это локальное имя пользователя Fluxion. Его изменение не влияет на имя пользователя, передаваемое приложениям. Локальное имя можно менять раз в 30 дней; освобождённое имя не сможет занять другой пользователь.
 settings-profile-username-hint = Буквы, цифры, точки, подчёркивания и дефисы. Приложения, которые создают для вас учётную запись, могут использовать его как ваше имя пользователя. Оставьте поле пустым — имя пользователя передаваться не будет. Менять его можно раз в 30 дней, а освобождённое имя пользователя больше никто не сможет занять.
 settings-profile-public-label-bio = О себе
 settings-profile-public-label-location = Местоположение
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Сохраните их сейчас.
 settings-2fa-recovery-save-suffix = Храните их в надёжном месте. Хорошо подойдёт менеджер паролей.
 settings-2fa-recovery-save-suffix-once = Они больше не будут показаны. Храните их в надёжном месте. Хорошо подойдёт менеджер паролей.
 settings-2fa-recovery-not-offered = Коды восстановления сейчас не предлагаются вашим сервером.
+settings-2fa-recovery-after-2fa = Сначала настройте приложение-аутентификатор или ключ безопасности, затем вы сможете создать коды восстановления.
 settings-2fa-webauthn-heading = Ключи безопасности и passkey
 settings-2fa-webauthn-desc = Используйте аппаратный ключ (YubiKey, Titan) или платформенный passkey (Touch ID, Windows Hello) в качестве второго фактора.
 settings-2fa-webauthn-remove-fallback = Удалить ключ безопасности
 settings-2fa-webauthn-not-enabled = Поддержка passkey не включена вашим администратором.
+settings-2fa-webauthn-after-2fa = Сначала настройте приложение-аутентификатор или ключ безопасности, чтобы управлять passkey.
 settings-2fa-back = Назад к настройкам
 
 # Подстраница сеансов

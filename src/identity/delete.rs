@@ -1,13 +1,12 @@
 //! One deletion path for every entry point: the settings page, the admin
 //! page, the CLI, the email-reclaim flow and `unverified-prune`.
 //!
-//! Order: guard, collect, enqueue the `account-purged` SETs as PENDING, end
-//! the OP sessions, delete the Kratos identity (point of no return; the
-//! outbox is confirmed here, or aborted when the identity is still there),
-//! revoke the grants, delete the rows the Kratos cascade never reaches, null
-//! the references other people's data keeps, write one audit row. Everything
-//! after the Kratos call is best-effort and reported as orphans rather than
-//! returned as an error.
+//! Guard ownership and collect targets, then atomically reserve the identity
+//! and queue RESERVED `account-purged` SETs. End OP sessions before deleting
+//! the identity. Confirm the SETs in the membership cleanup transaction, or
+//! abort them together with the reservation on a definitive pre-delete
+//! failure. An uncertain outcome is left for reconciliation. The remaining
+//! post-delete cleanup is best-effort and reports orphans in the audit row.
 
 use std::fmt;
 
@@ -311,17 +310,56 @@ pub(crate) fn verified_emails(identity: &Identity) -> Vec<String> {
     emails
 }
 
-/// A missing identity yields an empty set.
-async fn identity_verified_emails(
+/// A missing identity yields `(empty, false)`. The boolean is true when the identity
+/// must be spared by `DeleteReason::Prune` (previously verified or admin-provisioned).
+async fn identity_verified_state(
     identity: &IdentityImpl,
     id: &str,
-) -> anyhow::Result<Vec<String>> {
+) -> anyhow::Result<(Vec<String>, bool)> {
     Ok(identity
         .admin_get_identity_full_optional(id)
         .await?
         .as_ref()
-        .map(verified_emails)
+        .map(|ident| {
+            (
+                verified_emails(ident),
+                ident.was_ever_verified() || ident.is_admin_provisioned(),
+            )
+        })
         .unwrap_or_default())
+}
+
+pub(crate) enum BackendDeletionFailure {
+    Rejected(anyhow::Error),
+    Uncertain(anyhow::Error),
+}
+
+/// A transport failure followed by a still-present identity isn't proof of
+/// rejection: the DELETE may still be in flight. Keep its reservation until
+/// the backend confirms it is gone or an operator retries the deletion.
+pub(crate) async fn delete_from_backend(
+    identity: &IdentityImpl,
+    id: &str,
+) -> Result<(), BackendDeletionFailure> {
+    let Err(error) = identity.admin_delete_identity(id).await else {
+        return Ok(());
+    };
+    match identity.admin_get_identity_optional(id).await {
+        Ok(None) => Ok(()),
+        Ok(Some(_)) if error.is::<crate::backend::identity::AdminDeleteRejected>() => {
+            Err(BackendDeletionFailure::Rejected(error))
+        }
+        Ok(Some(_)) => Err(BackendDeletionFailure::Uncertain(error)),
+        Err(lookup) => Err(BackendDeletionFailure::Uncertain(
+            error.context(format!("failed to confirm identity state: {lookup:#}")),
+        )),
+    }
+}
+
+pub(crate) async fn release_deletion_reservation(db: &DbPool, operation_id: Uuid) {
+    if let Err(error) = crate::orgs::db::cancel_identity_deletion(db, operation_id).await {
+        tracing::error!(%error, %operation_id, "failed to release membership deletion reservation");
+    }
 }
 
 pub async fn delete_identity(
@@ -341,18 +379,15 @@ pub async fn delete_identity(
         "identity delete starting"
     );
 
-    let mut orgs_left_without_owner = Vec::new();
-    if reason.guards_sole_owner() {
+    let forced = reason == DeleteReason::Cli && req.force;
+    if reason.guards_sole_owner() && !forced {
         let blocking = crate::orgs::db::orgs_where_sole_owner_with_other_members(env.db, id)
             .await
             .map_err(DeleteError::Guard)?;
         if !blocking.is_empty() {
-            let names: Vec<String> = blocking.into_iter().map(|(_, name)| name).collect();
-            if reason == DeleteReason::Cli && req.force {
-                orgs_left_without_owner = names;
-            } else {
-                return Err(DeleteError::SoleOwner(names));
-            }
+            return Err(DeleteError::SoleOwner(
+                blocking.into_iter().map(|(_, name)| name).collect(),
+            ));
         }
     }
 
@@ -368,15 +403,14 @@ pub async fn delete_identity(
             url: c.url,
         })
         .collect();
-    let emails = identity_verified_emails(env.identity, id)
+    let (emails, protected_from_prune) = identity_verified_state(env.identity, id)
         .await
         .map_err(|e| DeleteError::Collect(CollectStep::Identity, e))?;
-    if reason == DeleteReason::Prune && !emails.is_empty() {
+    if reason == DeleteReason::Prune && (!emails.is_empty() || protected_from_prune) {
         return Err(DeleteError::Verified);
     }
 
-    webhook::enqueue_pending(
-        env.db,
+    let notifications = webhook::prepare_reserved(
         env.signing_key,
         SetIssuers {
             set: env.self_url,
@@ -387,16 +421,35 @@ pub async fn delete_identity(
         deleted_at,
         &targets,
     )
-    .await
     .map_err(DeleteError::Outbox)?;
+    // Recheck ownership and queue notifications with the reservation under
+    // the lock shared with direct grants and account cleanup.
+    let orgs_left_without_owner = crate::orgs::db::reserve_identity_deletion_with_notifications(
+        env.db,
+        id,
+        event_id,
+        reason.guards_sole_owner(),
+        forced,
+        notifications,
+    )
+    .await
+    .map_err(|error| {
+        if error.is::<crate::orgs::db::DeletionOutboxInsert>() {
+            DeleteError::Outbox(error)
+        } else {
+            DeleteError::Guard(error)
+        }
+    })?;
+    if !forced && !orgs_left_without_owner.is_empty() {
+        return Err(DeleteError::SoleOwner(orgs_left_without_owner));
+    }
 
     // `forget_subject` below drops the sid rows, so a partial revoke stops here
     // unless forced, when nothing will retry.
-    let forced = reason == DeleteReason::Cli && req.force;
     let op_sessions_revoked = end_op_sessions_before_deletion(env.db, env.oauth, id, forced).await;
     if !op_sessions_revoked {
         if !forced {
-            abort_outbox(env.db, event_id).await;
+            release_deletion_reservation(env.db, event_id).await;
             return Err(DeleteError::OpSessions);
         }
         tracing::warn!(
@@ -405,41 +458,24 @@ pub async fn delete_identity(
         );
     }
 
-    if let Err(e) = env.identity.admin_delete_identity(id).await {
-        match env.identity.admin_get_identity_optional(id).await {
-            Ok(None) => {
-                tracing::warn!(error = %e, identity_id = %id, "identity delete failed, but the identity is gone; continuing");
-            }
-            Ok(Some(_)) => {
-                abort_outbox(env.db, event_id).await;
-                return Err(DeleteError::Kratos(e));
-            }
-            Err(lookup) => {
-                tracing::error!(
-                    error = %e,
-                    lookup_error = %lookup,
-                    event_id = %event_id,
-                    identity_id = %id,
-                    "identity delete failed and the identity can't be looked up; outbox rows stay PENDING for the reconciler, and `forseti delete-identity {id} --yes` finishes the deletion"
-                );
-                let metadata = audit_metadata!(
-                    "reason" => reason.as_str(),
-                    "event_id" => event_id.to_string(),
-                    "webhook_targets" => targets.len(),
-                );
-                let event =
-                    deletion_event(&req, metadata).failed(format!("{e:#}; lookup: {lookup:#}"));
-                log_deletion(env.db, event, event_id, id).await;
-                return Err(DeleteError::Kratos(e));
-            }
+    match delete_from_backend(env.identity, id).await {
+        Ok(()) => {}
+        Err(BackendDeletionFailure::Rejected(error)) => {
+            release_deletion_reservation(env.db, event_id).await;
+            return Err(DeleteError::Kratos(error));
         }
-    }
-    if let Err(e) = webhook::confirm_event(env.db, event_id).await {
-        tracing::error!(
-            error = %e,
-            event_id = %event_id,
-            "outbox confirm failed; rows stay PENDING for the reconciler"
-        );
+        Err(BackendDeletionFailure::Uncertain(error)) => {
+            tracing::error!(%error, %event_id, identity_id = %id,
+                "outcome of identity deletion is uncertain; cleanup reservation retained");
+            let metadata = audit_metadata!(
+                "reason" => reason.as_str(),
+                "event_id" => event_id.to_string(),
+                "webhook_targets" => targets.len(),
+            );
+            let event = deletion_event(&req, metadata).failed(format!("{error:#}"));
+            log_deletion(env.db, event, event_id, id).await;
+            return Err(DeleteError::Kratos(error));
+        }
     }
 
     let mut removed = Removed {
@@ -583,12 +619,6 @@ async fn log_deletion(db: &DbPool, event: AuditEvent, event_id: Uuid, id: &str) 
             identity_id = %id,
             "CRITICAL audit row for identity delete failed to persist; recover from audit_fallback stderr event"
         );
-    }
-}
-
-async fn abort_outbox(db: &DbPool, event_id: Uuid) {
-    if let Err(e) = webhook::abort_event(db, event_id).await {
-        tracing::error!(error = %e, event_id = %event_id, "outbox abort failed");
     }
 }
 

@@ -12,7 +12,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 
-use crate::extractors::{RequireSession, gate_orgs_feature_or_upsell};
+use crate::extractors::{RequireSettingsSession, gate_orgs_feature_or_upsell};
 use crate::orgs::{self, Org, Role};
 use crate::state::AppState;
 
@@ -60,6 +60,10 @@ pub(crate) fn router() -> Router<AppState> {
         )
         .merge(logo_router())
         .route("/settings/organization/members", get(members::members))
+        .route(
+            "/settings/organization/members/add",
+            get(members::members_add_return).post(members::members_add),
+        )
         .route(
             "/settings/organization/members/visibility",
             post(members::members_visibility),
@@ -143,6 +147,10 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/settings/organizations/{slug}/members",
             get(members::members),
+        )
+        .route(
+            "/settings/organizations/{slug}/members/add",
+            get(members::members_add_return).post(members::members_add),
         )
         .route(
             "/settings/organizations/{slug}/members/visibility",
@@ -240,7 +248,7 @@ pub(super) struct SettingsCtx {
 }
 
 pub(super) fn settings_ctx(
-    sess: &RequireSession,
+    sess: &RequireSettingsSession,
     csrf_token: &str,
     locale: crate::locale::LanguageIdentifier,
 ) -> SettingsCtx {
@@ -292,7 +300,7 @@ pub(crate) async fn resolve_org_or_404(
 /// gives an unknown slug, so the two can't be told apart.
 pub(super) async fn require_org_read_access(
     state: &AppState,
-    sess: &RequireSession,
+    sess: &RequireSettingsSession,
     ctx: &SettingsCtx,
     org_id: &str,
 ) -> Result<(), Response> {
@@ -398,4 +406,125 @@ pub(super) async fn build_nav(
         headers,
     );
     orgs::nav::OrgNav::from(active, memberships)
+}
+
+#[cfg(test)]
+mod aal2_tests {
+    use crate::backend::identity::{Aal, AuthMethod, Identity, Session, WhoamiOutcome};
+    use crate::config::{AppConfig, SessionAssurancePolicy};
+    use crate::orgs::{self, Role, middleware::CachedWhoami};
+    use crate::state::AppState;
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode, header};
+    use std::sync::Arc;
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn org_settings_and_invites_enforce_real_aal2_for_passkey_when_2fa_enrolled() {
+        let mut cfg = AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        cfg.orgs.direct_member_add_enabled = true;
+        let db = crate::db::test_pool().await;
+        orgs::db::add_member_race_safe(&db, "owner-1", orgs::DEFAULT_ORG_ID, Role::Owner)
+            .await
+            .unwrap();
+        let identity = crate::backend::build_identity(
+            &cfg,
+            &db,
+            &crate::secrets::Secrets::single(&[0x42; 32]),
+        );
+        let state = AppState::for_test(cfg, db, identity, &[0x42; 32]);
+        let app = super::router()
+            .merge(orgs::invite::router())
+            .with_state(state);
+
+        let mk_sess = |aal: Aal, method: &str, has_2fa: bool| {
+            WhoamiOutcome::Ok(Box::new(Session {
+                id: "s1".into(),
+                active: Some(true),
+                authenticator_assurance_level: Some(aal),
+                authentication_methods: Some(vec![AuthMethod {
+                    method: Some(method.into()),
+                    aal: Some(aal),
+                    ..AuthMethod::default()
+                }]),
+                identity: Some(Box::new(Identity {
+                    id: "owner-1".into(),
+                    schema_id: "default".into(),
+                    traits: Some(serde_json::json!({ "email": "owner@example.com" })),
+                    has_second_factor: Some(has_2fa),
+                    ..Default::default()
+                })),
+                ..Default::default()
+            }))
+        };
+
+        // Passkey AAL1 on a 2FA-enrolled owner MUST step up on /settings/organization and invite POST.
+        let mut req = Request::get("/settings/organization")
+            .body(Body::empty())
+            .unwrap();
+        req.extensions_mut()
+            .insert(CachedWhoami(Arc::new(mk_sess(Aal::Aal1, "passkey", true))));
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsettings%2Forganization"
+        );
+
+        let mut invite_req = Request::post("/settings/organization/members/invite")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, "forseti_csrf=tok")
+            .body(Body::from("_csrf=tok&email=new@example.com&role=owner"))
+            .unwrap();
+        invite_req
+            .extensions_mut()
+            .insert(CachedWhoami(Arc::new(mk_sess(Aal::Aal1, "passkey", true))));
+        let resp = app.clone().oneshot(invite_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsettings%2Forganization%2Fmembers%2Finvite"
+        );
+
+        let mut add_req = Request::post("/settings/organization/members/add")
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .header(header::COOKIE, "forseti_csrf=tok")
+            .body(Body::from(
+                "_csrf=tok&identifier=new@example.com&role=member",
+            ))
+            .unwrap();
+        add_req
+            .extensions_mut()
+            .insert(CachedWhoami(Arc::new(mk_sess(Aal::Aal1, "passkey", true))));
+        let resp = app.clone().oneshot(add_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/login?aal=aal2&return_to=%2Fsettings%2Forganization%2Fmembers%2Fadd"
+        );
+
+        let mut return_req = Request::get("/settings/organization/members/add")
+            .body(Body::empty())
+            .unwrap();
+        return_req
+            .extensions_mut()
+            .insert(CachedWhoami(Arc::new(mk_sess(Aal::Aal2, "passkey", true))));
+        let resp = app.clone().oneshot(return_req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(
+            resp.headers()[header::LOCATION],
+            "/settings/organization/members"
+        );
+
+        // Passkey AAL1 on an owner WITHOUT 2FA enrolled passes /settings/organization directly.
+        let mut req_no_2fa = Request::get("/settings/organization")
+            .body(Body::empty())
+            .unwrap();
+        req_no_2fa
+            .extensions_mut()
+            .insert(CachedWhoami(Arc::new(mk_sess(Aal::Aal1, "passkey", false))));
+        let resp = app.oneshot(req_no_2fa).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 }

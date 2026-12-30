@@ -46,7 +46,7 @@ settings-profile-public-label-username = Nom d'utilisateur
 settings-profile-username-heading = Nom d'utilisateur
 settings-profile-username-saved = Nom d'utilisateur enregistré.
 settings-profile-username-save = Enregistrer le nom d'utilisateur
-settings-profile-local-handle-hint = Ce nom est propre à Forseti. Le modifier ne change pas le nom d’utilisateur partagé avec les applications. Vous pouvez changer le nom local tous les 30 jours ; personne d’autre ne peut reprendre un nom que vous libérez.
+settings-profile-local-handle-hint = Ce nom est propre à Fluxion. Le modifier ne change pas le nom d’utilisateur partagé avec les applications. Vous pouvez changer le nom local tous les 30 jours ; personne d’autre ne peut reprendre un nom que vous libérez.
 settings-profile-username-hint = Lettres, chiffres, points, tirets bas et traits d'union. Les applications qui créent un compte pour vous peuvent l'utiliser comme nom d'utilisateur. Laissez le champ vide et aucun nom d'utilisateur ne sera partagé. Vous ne pouvez le modifier qu'une fois tous les 30 jours, et un nom d'utilisateur que vous libérez ne pourra être repris par personne d'autre.
 settings-profile-public-label-bio = Bio
 settings-profile-public-label-location = Localisation
@@ -131,10 +131,12 @@ settings-2fa-recovery-save-strong = Enregistrez-les maintenant.
 settings-2fa-recovery-save-suffix = Conservez-les en lieu sûr. Un gestionnaire de mots de passe convient bien.
 settings-2fa-recovery-save-suffix-once = Ils ne seront plus affichés. Conservez-les en lieu sûr. Un gestionnaire de mots de passe convient bien.
 settings-2fa-recovery-not-offered = Les codes de récupération ne sont pas proposés actuellement par votre serveur.
+settings-2fa-recovery-after-2fa = Configurez d'abord une application d'authentification ou une clé de sécurité pour pouvoir générer des codes de récupération.
 settings-2fa-webauthn-heading = Clés de sécurité et clés d'accès
 settings-2fa-webauthn-desc = Utilisez une clé matérielle (YubiKey, Titan) ou une clé d'accès de plateforme (Touch ID, Windows Hello) comme deuxième facteur.
 settings-2fa-webauthn-remove-fallback = Supprimer la clé de sécurité
 settings-2fa-webauthn-not-enabled = La prise en charge des clés d'accès n'est pas activée par votre administrateur.
+settings-2fa-webauthn-after-2fa = Configurez d'abord une application d'authentification ou une clé de sécurité pour gérer les clés d'accès.
 settings-2fa-back = Retour aux paramètres
 
 # Sous-page des sessions

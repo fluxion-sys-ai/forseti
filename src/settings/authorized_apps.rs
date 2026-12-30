@@ -52,7 +52,7 @@ pub(crate) struct SettingsAuthorizedAppsTemplate {
 pub(crate) async fn settings_authorized_apps(
     State(state): State<AppState>,
     headers: HeaderMap,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     banner: crate::handoff::ReferrerBanner,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
@@ -230,7 +230,7 @@ fn collapse_sessions_to_apps(
 pub(crate) async fn settings_authorized_apps_revoke(
     State(state): State<AppState>,
     axum::extract::Path(client_id): axum::extract::Path<String>,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireSettingsSession,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     _: CsrfForm<crate::csrf::NoPayload>,

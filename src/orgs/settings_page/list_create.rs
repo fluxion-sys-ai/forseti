@@ -11,7 +11,7 @@ use crate::audit::{self, AuditCtx, AuditEvent, action, target_kind};
 use crate::audit_metadata;
 use crate::commercial::license::Feature;
 use crate::commercial::upsell::render_upsell;
-use crate::extractors::{Csrf, RequireSession, gate_orgs_feature_or_upsell};
+use crate::extractors::{Csrf, RequireSettingsSession, gate_orgs_feature_or_upsell};
 use crate::orgs::{self, Membership};
 use crate::page_chrome::{PageChrome, ThemedChrome};
 use crate::render::render;
@@ -40,7 +40,7 @@ struct OrgsListTemplate {
 pub(super) async fn orgs_list(
     State(state): State<AppState>,
     headers: HeaderMap,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
     themed: ThemedChrome,
 ) -> Response {
@@ -92,7 +92,7 @@ fn parse_create_mode_choice(raw: Option<&str>) -> orgs::AccessMode {
 
 pub(super) async fn orgs_create(
     State(state): State<AppState>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     csrf: Csrf,
     actx: AuditCtx,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
@@ -233,7 +233,7 @@ pub(super) async fn orgs_create(
 pub(super) async fn named_delete(
     State(state): State<AppState>,
     Path(slug): Path<String>,
-    sess: RequireSession,
+    sess: RequireSettingsSession,
     actx: AuditCtx,
     _: CsrfForm<crate::csrf::NoPayload>,
 ) -> Response {

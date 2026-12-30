@@ -454,16 +454,21 @@ Every rate-limit knob across `[oauth]`, `[claim_email]`, `[handoff]`, and `[posi
 
 ### `[auth]` configuration
 
-Per-IP + global rate limiting on `GET /registration`. These knobs apply to **every** Kratos-flow registration, not just external-org self-serve joins — `/registration` carries no per-org dimension in the URL (the target org lives inside the opaque Kratos flow), so there's no cheap way to key a bucket per org.
+Session assurance policy for normal portal login and OAuth login/consent, plus per-IP + global rate limiting on `GET /registration`. The rate-limit knobs apply to **every** Kratos-flow registration, not just external-org self-serve joins — `/registration` carries no per-org dimension in the URL (the target org lives inside the opaque Kratos flow), so there's no cheap way to key a bucket per org.
 
-| Key                                    | Type | Default | Description                                                                                                    |
-|-----------------------------------------|------|---------|------------------------------------------------------------------------------------------------------------------|
-| `registration_ip_rate_per_minute`      | u32  | `30`    | Per-IP rate limit on `GET /registration`, requests per minute. `0` disables the bucket.                        |
-| `registration_ip_rate_per_hour`        | u32  | `300`   | Per-IP rate limit on `GET /registration`, requests per hour, in parallel with the per-minute bucket. `0` disables. |
-| `registration_global_rate_per_minute`  | u32  | `120`   | Global (all-callers-share-one-bucket) rate limit, requests per minute. Bounds total traffic even when a spoofed `X-Forwarded-For` defeats the per-IP bucket. `0` disables. |
-| `registration_global_rate_per_hour`    | u32  | `1200`  | Global rate limit, requests per hour, in parallel with the per-minute global bucket. `0` disables.             |
+| Key                                    | Type   | Default     | Description                                                                                                    |
+|-----------------------------------------|--------|-------------|------------------------------------------------------------------------------------------------------------------|
+| `session_assurance_policy`             | string | `"default"` | Server-side assurance policy for normal portal routes and OAuth login/consent, evaluated from the session's actual `authentication_methods` and `authenticator_assurance_level`: `"default"` (no extra Forseti second-factor gate), `"password_requires_second_factor"` (Passkey AAL1 and genuine AAL2 pass directly; password-only AAL1 requires AAL2 step-up even if the account also has a Passkey enrolled; non-password AAL1 methods such as OIDC/SAML/recovery pass; an AAL1 session with no identifiable method fails closed), or `"passkey_or_aal2"` (only Passkey AAL1 or genuine AAL2 pass). Passkey AAL1 is never spoofed as AAL2: `/admin/*` and OAuth requests with `acr_values=aal2` still require genuine AAL2, and ID-token `acr` still reports `"aal1"`. |
+| `registration_ip_rate_per_minute`      | u32    | `30`        | Per-IP rate limit on `GET /registration`, requests per minute. `0` disables the bucket.                        |
+| `registration_ip_rate_per_hour`        | u32    | `300`       | Per-IP rate limit on `GET /registration`, requests per hour, in parallel with the per-minute bucket. `0` disables. |
+| `registration_global_rate_per_minute`  | u32    | `120`       | Global (all-callers-share-one-bucket) rate limit, requests per minute. Bounds total traffic even when a spoofed `X-Forwarded-For` defeats the per-IP bucket. `0` disables. |
+| `registration_global_rate_per_hour`    | u32    | `1200`      | Global rate limit, requests per hour, in parallel with the per-minute global bucket. `0` disables.             |
 
-These are clamped at load time under the same ceilings as `[oauth]`/`[orgs]`/`[claim_email]`/`[handoff]`. See [External access mode](#external-access-mode-public-self-serve) for what this limiter does and does not cover. On the native build the same values also limit `GET /self-service/registration/browser` and the registration form submit (`POST /self-service/registration`), each with its own buckets.
+When `session_assurance_policy` is active, Forseti keeps narrow escape hatches so users without a second factor enrolled do not livelock: `/settings/2fa` remains reachable on an AAL1 session only while no strong factor (`totp`, `webauthn`, `lookup_secret`, or `passkey`) is enrolled yet (and strips passkey management nodes while on AAL1), and `/settings/password?flow=...` remains reachable only for an active recovery hand-off. Once any Passkey or AAL2 factor is enrolled, `/settings/2fa` also requires AAL2 step-up (users with a Passkey enrolled sign in with their Passkey instead). `/logout` and `/verification` remain reachable at all times.
+
+**Kratos (`identity-ory`) prerequisite & trust boundary.** When enabling `password_requires_second_factor` or `passkey_or_aal2` with Kratos, configure Kratos with `session.whoami.required_aal: aal1` while keeping `selfservice.flows.settings.required_aal: highest_available` (`forseti-config check` validates this pairing when `config.toml` is supplied). Under Kratos's default `whoami.required_aal: highest_available`, Kratos rejects Passkey AAL1 sessions at `/sessions/whoami` whenever the account also has TOTP or a WebAuthn security key enrolled, before Forseti can evaluate `session_assurance_policy`. Because Forseti enforces `highest_available` for non-passkey AAL1 sessions via Kratos's Admin API (`GET /admin/identities/{id}`), ensure Kratos Admin API is healthy and sized for non-passkey AAL1 request traffic. Note also that on the Ory build browsers submit Kratos self-service settings directly to Kratos (`/self-service/settings`), so Kratos's own `selfservice.flows.settings.required_aal` governs direct submissions to Kratos (which evaluates to `aal1` on accounts that have only Password + Passkey and no TOTP/WebAuthn security key); on the native build Forseti enforces `session_assurance_policy` directly on `/self-service/settings` and address-change verification as well.
+
+The registration rate limits are clamped at load time under the same ceilings as `[oauth]`/`[orgs]`/`[claim_email]`/`[handoff]`. See [External access mode](#external-access-mode-public-self-serve) for what this limiter does and does not cover. On the native build the same values also limit `GET /self-service/registration/browser` and the registration form submit (`POST /self-service/registration`), each with its own buckets.
 
 ### `[proxy]` — reverse-proxy trust
 
@@ -659,8 +664,10 @@ The two-tier code lives at `src/admin/mod.rs::require_admin` (Tier 1) and `src/a
 | `/admin/clients`                      | List Hydra OAuth2 clients, filter by name.                                                      |
 | `/admin/clients/new`                  | Create a new OAuth2 client. Returns to the show page with a one-time secret + registration access token reveal. |
 | `/admin/clients/{id}`                 | View / edit a client. Rotate-secret and delete confirm pages live under here.                   |
-| `/admin/identities`                   | List Kratos identities, filter by email (Kratos `credentials_identifier`).                       |
-| `/admin/identities/{id}`              | View identity traits, credentials, verifiable addresses, and recent sessions. Trigger recovery codes, disable / enable, or delete from here. Disable also disables the identity's Linux account; enable leaves that disabled, because enabling it takes a seat. Delete runs the same deletion as the settings page and `forseti delete-identity` (see [Deleting an identity](#deleting-an-identity)). |
+| `/admin/identities`                   | List identities, filter by ID or email (`credentials_identifier`), and open `/admin/identities/new`. |
+| `/admin/identities/new`               | Create a new identity with email, verification state, optional name/language, optional initial password, and (on Kratos builds) optional schema and custom traits JSON. Works even when self-registration is disabled. |
+| `/admin/identities/{id}`              | View identity traits, credentials, verifiable addresses, and recent sessions. Edit attributes, trigger recovery codes, disable / enable, reset 2FA, remove password, or delete from here. Disable also disables the identity's Linux account; enable leaves that disabled, because enabling it takes a seat. Delete runs the same deletion as the settings page and `forseti delete-identity` (see [Deleting an identity](#deleting-an-identity)). |
+| `/admin/identities/{id}/edit`         | Edit an identity's email, verification state, name, preferred language, Kratos custom traits JSON, or reset its password (which revokes browser sessions and OAuth grants; if any revocation fails, a partial-session warning is shown and the audit row records `sessions_revoked: false` or `op_sessions_revoked: false` so operators can revoke remaining sessions or grants). |
 | `/admin/sessions`                     | List every active session across all identities. Toggle "active only" and revoke individual sessions. |
 | `/admin/audit`                        | Append-only audit event log. Filter by email substring, action prefix, severity, and `since` timestamp. Backed by the Forseti-owned `audit_events` table (sqlite or Postgres); retention is operator-configured via `[audit].audit_retention_days` and pruning runs through the `forseti audit-prune` CLI subcommand (not auto-run inside the HTTP server). |
 | `/admin/audit/{id}`                   | Full detail page for a single audit row — actor, target, metadata, IP hash, user agent.        |
@@ -1828,6 +1835,7 @@ The active org's theme white-labels the whole authenticated app, not just the lo
 | `active_org_cookie_ttl_seconds`   | u64      | `2592000` (30d) | Validity of the signed `forseti_active_org` switcher cookie.                            |
 | `invite_ttl_days`                 | i64      | `7`       | How long a minted org invite stays claimable.                                                  |
 | `invites_per_recipient_per_hour`  | usize    | `5`       | Invites to one address per hour, across all orgs. `0` disables the limit. |
+| `direct_member_add_enabled`      | bool     | `false`   | Allow organization Owners to add existing accounts without email. Enable only once all old web instances and maintenance commands that delete accounts have been upgraded. Disable and drain direct-add requests before rollback, then remove this key before starting binaries that do not recognize it. |
 | `invites_per_org_per_hour`        | usize    | `100`     | Invites one org can send per hour. The same number caps what one person sends per hour across all their orgs, invites and domain-verification mails together. `0` disables both. |
 | `reserved_names`                  | string[] | (code-baked set) | Org-name denylist (create + rename), case-insensitive/confusable-folded substring match. When absent, falls back to the built-in operator-brand denylist (`src/orgs/reserved_names.rs`). |
 | `logo_ip_rate_per_minute`         | u32      | `60`      | Per-IP rate limit on `GET /branding/{slug}/logo`, requests per minute. `0` disables the bucket. |
@@ -1841,6 +1849,10 @@ The active org's theme white-labels the whole authenticated app, not just the lo
 | `domain_verify_email_enabled`     | bool     | `true`    | Offer the email (`admin@`/`postmaster@`) domain-ownership method. |
 | `domain_verify_http_timeout_seconds` | u64  | `10`      | Total timeout for the HTTP well-known-file fetch. |
 | `domain_max_per_org`              | u32      | `100`     | Ceiling on registered domains (pending + verified) per org; bounds row growth and challenge-email fan-out. |
+
+### Rolling back direct member add
+
+Turn off `[orgs].direct_member_add_enabled` and drain in-flight direct-add requests. Stop account-deletion writers (including maintenance commands and SAML JIT processes), but keep a compatible reconciler and the new schema available. Wait for confirmed deletions to finish membership cleanup; check that `org_identity_deletions` is empty before shutting down the last compatible process or reverting the migrations. If a reservation remains, investigate whether the account deletion should be retried. Do not drop the table or remove uncertain reservations to force a rollback. Reserved notifications use a distinct outbox state that old reconcilers ignore. Do not rotate webhook signing keys during a mixed-version rollout or downgrade.
 
 ### External access mode (public self-serve)
 
@@ -1878,12 +1890,16 @@ The complement to external mode, for **internal** orgs: an owner registers email
 [identity]
 unverified_ttl_days = 7
 privileged_session_minutes = 15
+password_min_length = 15
+password_breach_check = true
 ```
 
-- `unverified_ttl_days` — TTL applied by the `unverified-prune` CLI. Identities whose verifiable addresses are all unverified are deleted when both the identity and its newest address were created more than N days ago (an address without a timestamp counts as the identity's age). Default `7`. GitHub uses `30`; we run more aggressive because a stuck unverified squatter blocks the legitimate owner. Operators with a slower onboarding flow can dial up.
+- `unverified_ttl_days` — TTL applied by the `unverified-prune` CLI. Identities whose verifiable addresses are all unverified (and that were never previously verified or provisioned by an admin) are deleted when both the identity and its newest address were created more than N days ago (an address without a timestamp counts as the identity's age). Default `7`. GitHub uses `30`; we run more aggressive because a stuck unverified squatter blocks the legitimate owner. Operators with a slower onboarding flow can dial up.
 - `privileged_session_minutes`: how long after sign-in a session may change settings without signing in again. Default `15`. Forseti uses it for the password-page deadline and for the settings pages it gates itself; on the Ory build Kratos enforces its own `selfservice.flows.settings.privileged_session_max_age`, so keep the two equal. On the native build it is the only setting for the window.
+- `password_min_length`: shortest accepted password in characters after NFC normalisation (`8` to `256`, default `15`; checked at boot on both builds). Applies to all passwords on the native build and to Tier-1 admin password writes (`/admin/identities/new`, `/admin/identities/{id}/edit`) on the Ory build.
+- `password_breach_check`: when `true` (default), checks passwords against the HaveIBeenPwned range API (first 5 hex characters of SHA-1, fail-open on timeout/error). Applies to all passwords on the native build and to Tier-1 admin password writes on the Ory build; set `false` on air-gapped installs.
 
-The native build reads more keys here (session lifespan, password policy, sign-in throttles, closing self-registration with `registration_enabled`, upstream providers); see the native guide's [`[identity]` configuration](./operator-guide-native.md#identity-configuration). The Kratos build reads no other `[identity]` keys; its identity settings live in `kratos.yml` (see [Kratos configuration](./operator-guide-kratos.md#kratos-configuration)).
+The native build reads more keys here (session lifespan, sign-in throttles, closing self-registration with `registration_enabled`, upstream providers); see the native guide's [`[identity]` configuration](./operator-guide-native.md#identity-configuration). Other Kratos identity settings live in `kratos.yml` (see [Kratos configuration](./operator-guide-kratos.md#kratos-configuration)).
 
 ### Unverified-account reaper
 

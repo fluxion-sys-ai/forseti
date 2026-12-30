@@ -14,12 +14,13 @@ use reqwest::header::COOKIE;
 use super::kratos_wire as wire;
 use super::*;
 
+use crate::backend::identity::credential_enrolled;
 use crate::backend::identity::{
+    AdminCreateIdentity, AdminIdentityError, AdminUpdateIdentity, AdminUpdateOutcome,
     CourierStatus, Credential, FlowFetch, FlowKind, Identity, IdentityState, PasswordRemoved,
     PrivilegedReason, RecoveryCode, SecondFactorsReset, SelfServiceError, Session, WhoamiOutcome,
 };
 use crate::flow_view::Flow;
-use crate::settings::linked_providers::credential_enrolled;
 use crate::web::urlencode;
 
 fn sessions(batch: Vec<wire::Session>) -> Vec<Session> {
@@ -283,7 +284,7 @@ fn identity_request(
         .map(|c| ("include_credential", *c))
         .collect();
     clients
-        .kratos_admin
+        .kratos_admin_identity
         .request(Method::GET, &identity_path(id))
         .query(&query)
 }
@@ -297,8 +298,16 @@ async fn find_identity(
 ) -> Result<Option<wire::Identity>, CallError> {
     let req = identity_request(clients, id, include_credential);
     let resp = req.send().await.map_err(CallError::Transport)?;
+    if resp.status() == StatusCode::OK {
+        return json_body(resp).await.map(Some);
+    }
     if resp.status() != StatusCode::NOT_FOUND {
-        return json_body(check_status(resp).await?).await.map(Some);
+        let status = resp.status();
+        let body = resp.text().await.map_err(CallError::Transport)?;
+        return Err(CallError::Status(
+            status,
+            truncate_chars(&body, STATUS_BODY_MAX_CHARS),
+        ));
     }
     let body = resp.text().await.map_err(CallError::Transport)?;
     let from_kratos = serde_json::from_str::<serde_json::Value>(&body)
@@ -611,34 +620,35 @@ pub async fn admin_list_identities_by_ids(
         .map_err(|e| anyhow::anyhow!("kratos admin list_identities by ids failed: {e}"))
 }
 
-const FULL_CREDENTIAL_TYPES: &[&str] = &["password", "totp", "webauthn", "lookup_secret", "oidc"];
+const FULL_CREDENTIAL_TYPES: &[&str] = &[
+    "password",
+    "totp",
+    "webauthn",
+    "lookup_secret",
+    "oidc",
+    "passkey",
+];
 
 /// The second-factor credential types `creds` holds, in reset order. A `webauthn` credential
 /// counts only with a key that is not passwordless; Kratos seeds an empty one on password
-/// identities. Needs the `webauthn` config.
+/// identities. When `totp` or `lookup_secret` carries an explicit `config` (as in
+/// `FULL_CREDENTIAL_TYPES` fetches), empty placeholders (e.g. `recovery_codes: []` or `{}`)
+/// are excluded so they never trigger AAL2 lockouts; when `config` is absent (as in
+/// `admin_reset_second_factors`, which fetches only `webauthn` configs), key presence counts.
 fn second_factor_types(creds: Option<&HashMap<String, Credential>>) -> Vec<&'static str> {
     let Some(creds) = creds else {
         return Vec::new();
     };
-    let security_key = |c: &Credential| {
-        c.config
-            .as_ref()
-            .and_then(|cfg| cfg.get("credentials"))
-            .and_then(|v| v.as_array())
-            .is_some_and(|keys| {
-                keys.iter().any(|k| {
-                    !k.get("is_passwordless")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false)
-                })
-            })
-    };
     ["totp", "lookup_secret", "webauthn"]
         .into_iter()
         .filter(|kind| {
-            creds
-                .get(*kind)
-                .is_some_and(|c| *kind != "webauthn" || security_key(c))
+            creds.get(*kind).is_some_and(|c| match *kind {
+                "webauthn" => crate::backend::identity::has_webauthn_security_key(c),
+                _ => c
+                    .config
+                    .as_ref()
+                    .is_none_or(|_| credential_enrolled(kind, c)),
+            })
         })
         .collect()
 }
@@ -657,6 +667,7 @@ fn full_identity(wire: wire::Identity) -> Identity {
     let mut identity = Identity::from(wire);
     identity.has_second_factor =
         Some(!second_factor_types(identity.credentials.as_ref()).is_empty());
+    identity.has_enrolled_strong_factor = Some(identity.has_enrolled_strong_factor());
     identity.has_password = Some(password_enrolled(identity.credentials.as_ref()));
     identity
 }
@@ -707,7 +718,394 @@ fn update_body(
         schema_id: current.schema_id,
         state,
         traits,
+        credentials: None,
     }
+}
+
+/// Extract a human-readable reason from a Kratos JSON error body (`{"error": {"reason" | "message"}}`).
+fn kratos_error_reason(body: &str) -> String {
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body) {
+        for ptr in ["/error/reason", "/error/message"] {
+            if let Some(s) = v.pointer(ptr).and_then(|s| s.as_str()) {
+                let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return truncate_chars(trimmed, 300);
+                }
+            }
+        }
+    }
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        "Kratos rejected the identity input.".to_string()
+    } else {
+        truncate_chars(trimmed, 300)
+    }
+}
+
+enum IdentityWriteOutcome {
+    /// HTTP 2xx with a decoded identity body.
+    Ok(Box<wire::Identity>),
+    /// HTTP 2xx accepted by Kratos, but reading or decoding the response body failed.
+    AcceptedDecodeError(anyhow::Error),
+    /// Transport failure before acceptance or non-2xx HTTP status.
+    Err(AdminIdentityError),
+}
+
+/// Send an admin identity create/update request, distinguishing HTTP 2xx write
+/// acceptance with a body/decode failure from pre-write or non-2xx errors.
+async fn send_identity_write_outcome(
+    req: reqwest::RequestBuilder,
+    op: &'static str,
+) -> IdentityWriteOutcome {
+    let resp = match req.send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return IdentityWriteOutcome::Err(AdminIdentityError::Backend(anyhow::anyhow!(
+                "{op} transport error: {e}"
+            )));
+        }
+    };
+    let status = resp.status();
+    if status.is_success() {
+        let body = match resp.text().await {
+            Ok(b) => b,
+            Err(e) => {
+                return IdentityWriteOutcome::AcceptedDecodeError(anyhow::anyhow!(
+                    "{op} body read error: {e}"
+                ));
+            }
+        };
+        return match serde_json::from_str::<wire::Identity>(&body) {
+            Ok(identity) => IdentityWriteOutcome::Ok(Box::new(identity)),
+            Err(e) => {
+                IdentityWriteOutcome::AcceptedDecodeError(anyhow::anyhow!("{op} decode error: {e}"))
+            }
+        };
+    }
+    let body = match resp.text().await {
+        Ok(b) => b,
+        Err(e) => {
+            return IdentityWriteOutcome::Err(AdminIdentityError::Backend(anyhow::anyhow!(
+                "{op} failed: status code {status} (body read error: {e})"
+            )));
+        }
+    };
+    let err = match status {
+        StatusCode::CONFLICT => AdminIdentityError::EmailTaken,
+        StatusCode::NOT_FOUND => AdminIdentityError::NotFound,
+        StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+            AdminIdentityError::InvalidInput(kratos_error_reason(&body))
+        }
+        _ => AdminIdentityError::Backend(anyhow::anyhow!(
+            "{op} failed: status code {status}: {}",
+            truncate_chars(&body, STATUS_BODY_MAX_CHARS)
+        )),
+    };
+    IdentityWriteOutcome::Err(err)
+}
+
+async fn send_identity_write(
+    req: reqwest::RequestBuilder,
+    op: &'static str,
+) -> std::result::Result<wire::Identity, AdminIdentityError> {
+    match send_identity_write_outcome(req, op).await {
+        IdentityWriteOutcome::Ok(identity) => Ok(*identity),
+        IdentityWriteOutcome::AcceptedDecodeError(e) => Err(AdminIdentityError::Backend(e)),
+        IdentityWriteOutcome::Err(e) => Err(e),
+    }
+}
+
+fn password_credentials(password: Option<&str>) -> Option<wire::NewIdentityCredentials> {
+    password.map(|p| wire::NewIdentityCredentials {
+        password: wire::NewPasswordCredential {
+            config: wire::NewPasswordCredentialConfig {
+                password: p.to_string(),
+            },
+        },
+    })
+}
+
+/// Admin UI identity creation with optional password, explicit verification status,
+/// schema selection, and custom traits.
+pub async fn admin_create_identity(
+    clients: &KratosClients,
+    input: &AdminCreateIdentity,
+) -> std::result::Result<Identity, AdminIdentityError> {
+    let metadata_admin = if input.email_verified {
+        Some(serde_json::json!({
+            crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED: true
+        }))
+    } else {
+        Some(serde_json::json!({
+            crate::backend::identity::METADATA_ADMIN_PROVISIONED: true
+        }))
+    };
+    let body = wire::CreateIdentityBody {
+        schema_id: &input.schema_id,
+        metadata_admin,
+        traits: input.traits.clone(),
+        verifiable_addresses: Some(vec![wire::NewAddress {
+            status: if input.email_verified {
+                "completed"
+            } else {
+                "pending"
+            },
+            value: &input.email,
+            verified: input.email_verified,
+            via: "email",
+        }]),
+        credentials: password_credentials(input.password.as_deref()),
+    };
+    let req = clients
+        .kratos_admin
+        .request(Method::POST, "/admin/identities")
+        .json(&body);
+    send_identity_write(req, "kratos admin create_identity")
+        .await
+        .map(Identity::from)
+}
+
+/// Stamp a boolean key into a Kratos `metadata_admin` wire value, preserving all other keys
+/// and creating the object when `metadata_admin` is absent or `null`.
+fn stamp_metadata_admin_bool(
+    current: Option<Option<serde_json::Value>>,
+    key: &str,
+    value: bool,
+) -> Option<Option<serde_json::Value>> {
+    match current {
+        Some(Some(serde_json::Value::Object(mut map))) => {
+            map.insert(key.to_string(), serde_json::Value::Bool(value));
+            Some(Some(serde_json::Value::Object(map)))
+        }
+        None | Some(None) => {
+            let mut map = serde_json::Map::new();
+            map.insert(key.to_string(), serde_json::Value::Bool(value));
+            Some(Some(serde_json::Value::Object(map)))
+        }
+        other => other,
+    }
+}
+
+/// Admin UI identity update: round-trips metadata, state, and schema; updates traits and
+/// optional password (revoking sessions immediately after PUT); stamps
+/// `metadata_admin.forseti_ever_verified` whenever the identity was previously verified;
+/// and patches `verifiable_addresses` when the resulting email verification flag differs
+/// from the requested state.
+pub async fn admin_update_identity(
+    clients: &KratosClients,
+    id: &str,
+    input: &AdminUpdateIdentity,
+) -> std::result::Result<AdminUpdateOutcome, AdminIdentityError> {
+    let current = match fetch_identity(clients, id, &[]).await {
+        Ok(i) => i,
+        Err(e) if e.is_not_found() => return Err(AdminIdentityError::NotFound),
+        Err(e) => {
+            return Err(AdminIdentityError::Backend(anyhow::anyhow!(
+                "kratos admin get_identity failed: {e}"
+            )));
+        }
+    };
+    let setting_password = input.new_password.is_some();
+    let already_ever_verified = current
+        .metadata_admin
+        .as_ref()
+        .and_then(|v| v.as_ref())
+        .and_then(|v| v.get(crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED))
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let was_verified = already_ever_verified
+        || current
+            .verifiable_addresses
+            .iter()
+            .flatten()
+            .any(|a| a.verified || a.verified_at.is_some());
+    let state = current
+        .state
+        .map_or(IdentityState::Active, IdentityState::from);
+    let schema_id = input
+        .schema_id
+        .clone()
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| current.schema_id.clone());
+    let fallback_identity = Identity {
+        id: current.id.clone(),
+        schema_id: schema_id.clone(),
+        traits: Some(input.traits.clone()),
+        state: Some(state),
+        verifiable_addresses: current.verifiable_addresses.as_ref().map(|addrs| {
+            addrs
+                .iter()
+                .map(|a| crate::backend::identity::VerifiableAddress {
+                    id: a.id.clone(),
+                    value: a.value.clone(),
+                    via: match a.via {
+                        wire::ViaEnum::Email => "email".to_string(),
+                        wire::ViaEnum::Sms => "sms".to_string(),
+                    },
+                    status: a.status.clone(),
+                    verified: a.verified,
+                    verified_at: a.verified_at.clone(),
+                    created_at: a.created_at.clone(),
+                    updated_at: a.updated_at.clone(),
+                })
+                .collect()
+        }),
+        ..Default::default()
+    };
+    let mut body = update_body(current, state, input.traits.clone());
+    if was_verified {
+        body.metadata_admin = stamp_metadata_admin_bool(
+            body.metadata_admin,
+            crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED,
+            true,
+        );
+    }
+    body.schema_id = schema_id;
+    body.credentials = password_credentials(input.new_password.as_deref());
+    let req = clients
+        .kratos_admin
+        .request(Method::PUT, &identity_path(id))
+        .json(&body);
+    let mut updated_opt =
+        match send_identity_write_outcome(req, "kratos admin update_identity").await {
+            IdentityWriteOutcome::Ok(identity) => Some(*identity),
+            IdentityWriteOutcome::AcceptedDecodeError(e) => {
+                tracing::error!(
+                    error = %e,
+                    id,
+                    "kratos admin update_identity accepted write, but response decode failed"
+                );
+                None
+            }
+            IdentityWriteOutcome::Err(e) => return Err(e),
+        };
+
+    // Revoke sessions immediately after PUT when a password was set so a response
+    // decode error or verification PATCH failure cannot skip post-write revocation.
+    let sessions_revoked = if setting_password {
+        match admin_revoke_identity_sessions(clients, id).await {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    id,
+                    "password updated, but sessions were not revoked again"
+                );
+                false
+            }
+        }
+    } else {
+        true
+    };
+
+    if updated_opt.is_none() {
+        match fetch_identity(clients, id, &[]).await {
+            Ok(recovered) => updated_opt = Some(recovered),
+            Err(e) => {
+                tracing::error!(
+                    error = %e,
+                    id,
+                    "kratos admin update_identity recovery fetch failed after accepted PUT"
+                );
+                let target_email = input.email.to_lowercase();
+                let current_verified = fallback_identity
+                    .verifiable_addresses
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .find(|a| a.via == "email" && a.value.to_lowercase() == target_email)
+                    .is_some_and(|a| a.verified);
+                return Ok(AdminUpdateOutcome {
+                    identity: fallback_identity,
+                    sessions_revoked,
+                    verification_update_failed: current_verified != input.email_verified,
+                });
+            }
+        }
+    }
+
+    let mut updated = updated_opt.expect("recovered or decoded identity");
+    let target_email = input.email.to_lowercase();
+    let matching_addr = updated
+        .verifiable_addresses
+        .as_deref()
+        .unwrap_or_default()
+        .iter()
+        .enumerate()
+        .find(|(_, a)| a.via == wire::ViaEnum::Email && a.value.to_lowercase() == target_email);
+
+    let mut verification_update_failed = false;
+    match matching_addr {
+        Some((idx, addr)) if addr.verified != input.email_verified => {
+            let status = if input.email_verified {
+                "completed"
+            } else {
+                "pending"
+            };
+            let mut patch = vec![
+                wire::JsonPatchOp {
+                    op: "replace",
+                    path: format!("/verifiable_addresses/{idx}/verified"),
+                    value: Some(serde_json::Value::Bool(input.email_verified)),
+                },
+                wire::JsonPatchOp {
+                    op: "replace",
+                    path: format!("/verifiable_addresses/{idx}/status"),
+                    value: Some(serde_json::Value::String(status.to_string())),
+                },
+            ];
+            if input.email_verified && !was_verified {
+                match &updated.metadata_admin {
+                    None | Some(None) => patch.push(wire::JsonPatchOp {
+                        op: "add",
+                        path: "/metadata_admin".to_string(),
+                        value: Some(serde_json::json!({
+                            crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED: true
+                        })),
+                    }),
+                    Some(Some(serde_json::Value::Object(_))) => patch.push(wire::JsonPatchOp {
+                        op: "add",
+                        path: format!(
+                            "/metadata_admin/{}",
+                            crate::backend::identity::METADATA_ADMIN_EVER_VERIFIED
+                        ),
+                        value: Some(serde_json::Value::Bool(true)),
+                    }),
+                    _ => {}
+                }
+            }
+            let patch_req = clients
+                .kratos_admin
+                .request(Method::PATCH, &identity_path(id))
+                .json(&patch);
+            match send_identity_write(patch_req, "kratos admin patch_identity (verification)").await
+            {
+                Ok(patched) => updated = patched,
+                Err(e) => {
+                    tracing::error!(
+                        error = ?e,
+                        id,
+                        "identity write committed, but verification status patch failed"
+                    );
+                    verification_update_failed = true;
+                }
+            }
+        }
+        None if input.email_verified => {
+            tracing::warn!(
+                id,
+                "kratos admin update_identity: no matching verifiable email address on identity to mark verified"
+            );
+            verification_update_failed = true;
+        }
+        _ => {}
+    }
+
+    Ok(AdminUpdateOutcome {
+        identity: updated.into(),
+        sessions_revoked,
+        verification_update_failed,
+    })
 }
 
 /// Set the `preferred_language` trait on an identity without clobbering other
@@ -839,12 +1237,24 @@ pub async fn admin_remove_metadata_admin_key(
 /// addresses on the Kratos side.
 pub async fn admin_delete_identity(clients: &KratosClients, id: &str) -> Result<()> {
     let req = clients
-        .kratos_admin
+        .kratos_admin_identity
         .request(Method::DELETE, &identity_path(id));
-    send(req)
-        .await
-        .map(|_| ())
-        .map_err(|e| anyhow::anyhow!("kratos admin delete_identity failed: {e}"))
+    let response = send(req).await.map_err(|e| -> anyhow::Error {
+        let rejected = matches!(&e, CallError::Status(status, _) if matches!(*status,
+            StatusCode::BAD_REQUEST | StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::METHOD_NOT_ALLOWED));
+        let message = format!("kratos admin delete_identity failed: {e}");
+        if rejected {
+            crate::backend::identity::AdminDeleteRejected(message).into()
+        } else {
+            anyhow::anyhow!(message)
+        }
+    })?;
+    anyhow::ensure!(
+        response.status() == StatusCode::NO_CONTENT,
+        "kratos admin delete_identity did not confirm deletion: {}",
+        response.status()
+    );
+    Ok(())
 }
 
 /// Revoke all of the identity's sessions, delete its `totp`, `lookup_secret` and `webauthn`
@@ -953,6 +1363,21 @@ pub async fn list_identity_schemas(clients: &KratosClients) -> Result<Vec<String
         .await?
         .into_iter()
         .map(|s| s.id)
+        .collect())
+}
+
+/// List every identity schema registered with Kratos together with its JSON Schema
+/// document so admin create/edit forms can match the schema's declared traits.
+pub async fn list_identity_schema_documents(
+    clients: &KratosClients,
+) -> Result<Vec<crate::backend::identity::IdentitySchemaDoc>> {
+    Ok(schema_documents(&clients.kratos_admin)
+        .await?
+        .into_iter()
+        .map(|s| crate::backend::identity::IdentitySchemaDoc {
+            id: s.id,
+            schema: s.schema,
+        })
         .collect())
 }
 
@@ -1092,6 +1517,7 @@ pub async fn admin_create_identity_verified(
 ) -> Result<Option<Identity>> {
     let body = wire::CreateIdentityBody {
         schema_id,
+        metadata_admin: None,
         traits: serde_json::json!({
             "email": email,
             "name": { "first": first, "last": last },
@@ -1102,6 +1528,7 @@ pub async fn admin_create_identity_verified(
             verified: true,
             via: "email",
         }]),
+        credentials: None,
     };
     match create_identity(clients, &body).await {
         Ok(identity) => Ok(Some(identity.into())),

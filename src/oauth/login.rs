@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::backend::IdentityBackend;
 use crate::backend::OAuthBackend;
-use crate::backend::identity::{Aal, WhoamiOutcome, address_is_verified};
+use crate::backend::identity::{Aal, address_is_verified};
 use crate::backend::oauth::{LoginAccept, LoginRequest};
 use crate::db::DbPool;
 use crate::extractors::OptionalSession;
@@ -65,6 +65,18 @@ pub(crate) async fn oauth_login(
         .await;
     }
 
+    // Short-circuit BEFORE `req.skip` so an upstream whoami/Admin error never
+    // fires a second failing `whoami` call or loops into `/login`.
+    if session.is_upstream_error() {
+        return reject(
+            &state,
+            &challenge,
+            "temporarily_unavailable",
+            "Authentication service is temporarily unavailable.",
+        )
+        .await;
+    }
+
     // Hydra snapshotted a remembered login for a subject this browser is no
     // longer signed in as. Accepting it for anyone else makes Hydra restart
     // the flow with `prompt=login` (a second sign-in), so end that session
@@ -73,26 +85,6 @@ pub(crate) async fn oauth_login(
         && session.identity_id() != Some(req.subject.as_str())
         && !matches!(session, OptionalSession::InsufficientAal)
     {
-        // `OptionalSession::None` also covers a Kratos transport error; ending
-        // a still-valid session over a network blip would sign the user out
-        // of every app, so confirm the session is really gone first.
-        if matches!(session, OptionalSession::None)
-            && !matches!(
-                state
-                    .identity
-                    .whoami(Some(&crate::cookies::cookie_header(&headers)))
-                    .await,
-                Ok(WhoamiOutcome::None)
-            )
-        {
-            return reject(
-                &state,
-                &challenge,
-                "temporarily_unavailable",
-                "The sign-in service is unavailable.",
-            )
-            .await;
-        }
         let Some(sid) = req.session_id.as_deref().filter(|s| !s.is_empty()) else {
             return reject(
                 &state,
@@ -204,6 +196,15 @@ pub(crate) async fn oauth_login(
         OptionalSession::InsufficientAal => {
             return Redirect::to(&crate::auth::aal2_step_up_url(&self_login_url)).into_response();
         }
+        OptionalSession::UpstreamError => {
+            return reject(
+                &state,
+                &challenge,
+                "temporarily_unavailable",
+                "Authentication service is temporarily unavailable.",
+            )
+            .await;
+        }
         OptionalSession::None if prompt_none => {
             return reject(
                 &state,
@@ -286,6 +287,9 @@ pub(crate) async fn oauth_login(
     // ACR / AAL step-up. `acr_values` is a preference list, so an `aal1`
     // session already satisfies `aal1 aal2`; only a list the session meets
     // nowhere, and that names `aal2`, forces a fresh login at AAL2.
+    // Separately, `[auth].session_assurance_policy` may require an AAL2
+    // step-up for password-only (or non-passkey) AAL1 sessions without
+    // spoofing AAL2 for explicit `acr_values=aal2` checks or ID-token `acr`.
     let requested_acrs: Vec<String> = req
         .oidc_context
         .as_ref()
@@ -293,7 +297,9 @@ pub(crate) async fn oauth_login(
         .unwrap_or_default();
     let session_is_aal2 = session.satisfies_aal2();
     let session_aal = session.aal_string();
-    if acr_values_need_aal2_step_up(&requested_acrs, session_is_aal2) {
+    let needs_step_up = acr_values_need_aal2_step_up(&requested_acrs, session_is_aal2)
+        || session.requires_second_factor_step_up(state.cfg.auth.session_assurance_policy);
+    if needs_step_up {
         if prompt_none {
             return reject(
                 &state,
@@ -423,6 +429,14 @@ pub(crate) async fn oauth_login(
             .ok()
             .and_then(|p| p.username)
             .is_none()
+        // `/onboarding/username` requires genuine AAL2 on 2FA-enrolled accounts
+        // (`RequireSettingsSession`), so skip this optional detour for a Passkey
+        // AAL1 session that owes settings AAL2 rather than bouncing normal OAuth
+        // login into an unexpected AAL2 prompt.
+        && matches!(
+            crate::extractors::session_owes_settings_aal2(&state, &session, &subject).await,
+            Ok(false)
+        )
     {
         if prompt_none {
             return reject(
@@ -639,8 +653,20 @@ pub(crate) async fn oauth_register(
         state.cfg.self_.url.trim_end_matches('/'),
         crate::web::urlencode(&challenge),
     );
+    if session.is_upstream_error() {
+        return reject(
+            &state,
+            &challenge,
+            "temporarily_unavailable",
+            "Authentication service is temporarily unavailable.",
+        )
+        .await;
+    }
     // Already signed in: there's nothing to register; carry on as a login.
-    if !matches!(session, OptionalSession::None) {
+    if matches!(
+        session,
+        OptionalSession::Ok { .. } | OptionalSession::InsufficientAal
+    ) {
         return Redirect::to(&self_login_url).into_response();
     }
     let ui_locales = req.oidc_context.as_ref().and_then(|c| c.ui_locales.clone());
@@ -1275,5 +1301,355 @@ mod handled_challenge_tests {
         .await;
         assert_eq!(resp.status(), StatusCode::SEE_OTHER);
         assert_eq!(location(&resp), GONE_URL);
+    }
+
+    #[tokio::test]
+    async fn session_assurance_policy_gates_oauth_login_without_spoofing_aal2() {
+        use std::sync::{Arc, Mutex};
+
+        use crate::backend::identity::{Aal, AuthMethod, Credential, Identity, Session};
+        use crate::config::SessionAssurancePolicy;
+
+        #[derive(Clone, Debug)]
+        struct Recorded {
+            path: String,
+            body: serde_json::Value,
+        }
+
+        async fn hydra_state_with_scope(
+            policy: SessionAssurancePolicy,
+            acr_values: Vec<&'static str>,
+            prompt: Vec<&'static str>,
+            requested_scope: Vec<&'static str>,
+        ) -> (AppState, Arc<Mutex<Vec<Recorded>>>) {
+            let calls: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
+            let calls_clone = calls.clone();
+            let scope_qs = requested_scope.join("%20");
+            let login_req = serde_json::json!({
+                "challenge": "ch1",
+                "client": { "client_id": "app-1" },
+                "request_url": format!("https://hydra.test/oauth2/auth?client_id=app-1&response_type=code&scope={scope_qs}"),
+                "requested_scope": requested_scope,
+                "skip": false,
+                "subject": "",
+                "oidc_context": {
+                    "acr_values": acr_values,
+                    "prompt": prompt,
+                }
+            });
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let calls = calls_clone.clone();
+                let login_req = login_req.clone();
+                async move {
+                    let path = req.uri().path().to_string();
+                    let method = req.method().clone();
+                    let bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+                    if method == axum::http::Method::PUT {
+                        calls.lock().unwrap().push(Recorded {
+                            path: path.clone(),
+                            body,
+                        });
+                        return axum::Json(serde_json::json!({
+                            "redirect_to": "https://hydra.test/continue"
+                        }))
+                        .into_response();
+                    }
+                    axum::Json(login_req).into_response()
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mut cfg = crate::config::AppConfig::test_fixture();
+            cfg.self_.url = "https://id.example.com".into();
+            cfg.hydra.admin_url = base;
+            cfg.auth.session_assurance_policy = policy;
+            let db = crate::db::test_pool().await;
+            let identity = crate::backend::build_identity(
+                &cfg,
+                &db,
+                &crate::secrets::Secrets::single(&[0x42; 32]),
+            );
+            (AppState::for_test(cfg, db, identity, &[0x42; 32]), calls)
+        }
+
+        async fn hydra_state(
+            policy: SessionAssurancePolicy,
+            acr_values: Vec<&'static str>,
+            prompt: Vec<&'static str>,
+        ) -> (AppState, Arc<Mutex<Vec<Recorded>>>) {
+            hydra_state_with_scope(policy, acr_values, prompt, vec!["openid"]).await
+        }
+
+        fn make_session(aal: Aal, methods: &[(&str, Aal)]) -> OptionalSession {
+            let mut credentials = std::collections::HashMap::new();
+            credentials.insert("password".into(), Credential::default());
+            credentials.insert("passkey".into(), Credential::default());
+            OptionalSession::Ok {
+                session: Box::new(Session {
+                    id: "sid-1".into(),
+                    active: Some(true),
+                    authenticator_assurance_level: Some(aal),
+                    authentication_methods: Some(
+                        methods
+                            .iter()
+                            .map(|&(m, a)| AuthMethod {
+                                method: Some(m.into()),
+                                aal: Some(a),
+                                ..AuthMethod::default()
+                            })
+                            .collect(),
+                    ),
+                    identity: Some(Box::new(Identity {
+                        id: "alice".into(),
+                        schema_id: "default".into(),
+                        traits: Some(serde_json::json!({ "email": "alice@example.com" })),
+                        credentials: Some(credentials),
+                        ..Default::default()
+                    })),
+                    ..Default::default()
+                }),
+                identity_id: "alice".into(),
+                email: "alice@example.com".into(),
+            }
+        }
+
+        let call = |state: AppState, sess: OptionalSession| async move {
+            oauth_login(
+                State(state),
+                Query(OAuthLoginQuery {
+                    login_challenge: "ch1".into(),
+                    skip_org_join: None,
+                    skip_username: None,
+                }),
+                Uri::from_static("/oauth/login?login_challenge=ch1"),
+                HeaderMap::new(),
+                sess,
+            )
+            .await
+        };
+
+        // 1. Passkey AAL1 on normal OAuth -> accepted with real acr="aal1" and no "mfa" in amr.
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec![],
+        )
+        .await;
+        let resp = call(st, make_session(Aal::Aal1, &[("passkey", Aal::Aal1)])).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "https://hydra.test/continue");
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0].path.ends_with("/accept"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["acr"], "aal1");
+        assert_eq!(rec[0].body["amr"], serde_json::json!(["hwk", "user"]));
+
+        // 2. Password-only AAL1 (even with passkey credential enrolled) -> redirected to AAL2 step-up.
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec![],
+        )
+        .await;
+        let resp = call(st, make_session(Aal::Aal1, &[("password", Aal::Aal1)])).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert!(
+            location(&resp).starts_with("/login?aal=aal2&return_to="),
+            "{}",
+            location(&resp)
+        );
+        assert!(calls.lock().unwrap().is_empty());
+
+        // 3. Password-only AAL1 with prompt=none -> rejected with login_required.
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec!["none"],
+        )
+        .await;
+        let resp = call(st, make_session(Aal::Aal1, &[("password", Aal::Aal1)])).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0].path.ends_with("/reject"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["error"], "login_required");
+
+        // 4. Password + TOTP (AAL2) -> accepted with real acr="aal2".
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec![],
+        )
+        .await;
+        let resp = call(
+            st,
+            make_session(Aal::Aal2, &[("password", Aal::Aal1), ("totp", Aal::Aal2)]),
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "https://hydra.test/continue");
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec[0].body["acr"], "aal2");
+
+        // 5. Explicit acr_values=["aal2"] with Passkey AAL1 -> STILL requires genuine AAL2 step-up!
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec!["aal2"],
+            vec![],
+        )
+        .await;
+        let resp = call(st, make_session(Aal::Aal1, &[("passkey", Aal::Aal1)])).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert!(
+            location(&resp).starts_with("/login?aal=aal2&return_to="),
+            "{}",
+            location(&resp)
+        );
+        assert!(calls.lock().unwrap().is_empty());
+
+        // 6. Newly created (<1h) 2FA-enrolled account with Passkey AAL1 requesting `openid profile`
+        //    skips `/onboarding/username` (which requires settings AAL2) and accepts OAuth login directly.
+        let (st, calls) = hydra_state_with_scope(
+            SessionAssurancePolicy::PasskeyOrAal2,
+            vec![],
+            vec![],
+            vec!["openid", "profile"],
+        )
+        .await;
+        let mut new_2fa_pk = make_session(Aal::Aal1, &[("passkey", Aal::Aal1)]);
+        if let OptionalSession::Ok {
+            ref mut session, ..
+        } = new_2fa_pk
+            && let Some(id) = session.identity.as_mut()
+        {
+            id.created_at = Some(crate::db::now_rfc3339());
+            id.has_second_factor = Some(true);
+        }
+        let resp = call(st, new_2fa_pk).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        assert_eq!(location(&resp), "https://hydra.test/continue");
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0].path.ends_with("/accept"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["acr"], "aal1");
+
+        // 7. Upstream whoami/Admin error rejects with `temporarily_unavailable` instead of
+        //    false `login_required` or looping through `/login`.
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec!["none"],
+        )
+        .await;
+        let resp = call(st, OptionalSession::UpstreamError).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0].path.ends_with("/reject"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["error"], "temporarily_unavailable");
+
+        // 8. Remembered OAuth login (`skip: true`) with `OptionalSession::UpstreamError` rejects
+        //    immediately without calling `state.identity.whoami` a second time.
+        let (st, calls) = {
+            let calls: Arc<Mutex<Vec<Recorded>>> = Arc::new(Mutex::new(Vec::new()));
+            let calls_cl = calls.clone();
+            let app = axum::Router::new().fallback(move |req: axum::extract::Request| {
+                let calls = calls_cl.clone();
+                async move {
+                    let path = req.uri().path().to_string();
+                    let body_bytes = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+                        .await
+                        .unwrap();
+                    let body: serde_json::Value =
+                        serde_json::from_slice(&body_bytes).unwrap_or(serde_json::Value::Null);
+                    if path.contains("/requests/login/reject") || path.contains("/sessions/whoami")
+                    {
+                        calls.lock().unwrap().push(Recorded { path, body });
+                        return axum::Json(serde_json::json!({
+                            "redirect_to": "https://hydra.test/rejected"
+                        }))
+                        .into_response();
+                    }
+                    axum::Json(serde_json::json!({
+                        "challenge": "ch-skip",
+                        "skip": true,
+                        "subject": "u1",
+                        "session_id": "sid-old",
+                        "request_url": "https://hydra.test/oauth2/auth?client_id=app",
+                        "requested_scope": ["openid"],
+                        "client": { "client_id": "app" },
+                        "oidc_context": {}
+                    }))
+                    .into_response()
+                }
+            });
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let mut cfg = crate::config::AppConfig::test_fixture();
+            cfg.hydra.admin_url = base.clone();
+            #[cfg(feature = "identity-ory")]
+            {
+                cfg.kratos.public_url = base.clone();
+                cfg.kratos.admin_url = base;
+            }
+            cfg.auth.session_assurance_policy =
+                SessionAssurancePolicy::PasswordRequiresSecondFactor;
+            let db = crate::db::test_pool().await;
+            let identity = crate::backend::build_identity(
+                &cfg,
+                &db,
+                &crate::secrets::Secrets::single(&[0x42; 32]),
+            );
+            (AppState::for_test(cfg, db, identity, &[0x42; 32]), calls)
+        };
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, "ory_kratos_session=tok".parse().unwrap());
+        let resp = oauth_login(
+            State(st),
+            Query(OAuthLoginQuery {
+                login_challenge: "ch-skip".into(),
+                skip_org_join: None,
+                skip_username: None,
+            }),
+            Uri::from_static("/oauth/login?login_challenge=ch-skip"),
+            headers,
+            OptionalSession::UpstreamError,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1, "must not fire a second whoami call: {rec:?}");
+        assert!(rec[0].path.ends_with("/reject"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["error"], "temporarily_unavailable");
+
+        // 9. `oauth_register` with `OptionalSession::UpstreamError` rejects with
+        //    `temporarily_unavailable` instead of routing signed-in users into `/registration`.
+        let (st, calls) = hydra_state(
+            SessionAssurancePolicy::PasswordRequiresSecondFactor,
+            vec![],
+            vec![],
+        )
+        .await;
+        let resp = oauth_register(
+            State(st),
+            Query(OAuthRegisterQuery {
+                login_challenge: "ch1".into(),
+            }),
+            Uri::from_static("/oauth/register?login_challenge=ch1"),
+            HeaderMap::new(),
+            OptionalSession::UpstreamError,
+        )
+        .await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+        let rec = calls.lock().unwrap().clone();
+        assert_eq!(rec.len(), 1);
+        assert!(rec[0].path.ends_with("/reject"), "{}", rec[0].path);
+        assert_eq!(rec[0].body["error"], "temporarily_unavailable");
     }
 }

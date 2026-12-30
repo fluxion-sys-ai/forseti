@@ -37,6 +37,41 @@
       {% endif %}
 
       {% if is_owner %}
+        {% if direct_member_add_enabled %}
+        <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-stack-lg">
+          <h2 class="font-headline-md text-headline-md text-on-surface mb-stack-md">{{ chrome.t("orgs-members-add-heading") }}</h2>
+          <form method="POST"
+                action="{% if is_default %}/settings/organization/members/add{% else %}/settings/organizations/{{ org.slug }}/members/add{% endif %}"
+                class="flex flex-col md:flex-row gap-stack-md items-end">
+            <input type="hidden" name="_csrf" value="{{ chrome.csrf_token }}">
+            <label class="flex flex-col gap-1 flex-1">
+              <span class="font-label-sm text-label-sm text-on-surface-variant">{{ chrome.t("orgs-members-add-field-identifier") }}</span>
+              <input type="text"
+                     name="identifier"
+                     required
+                     placeholder="{{ chrome.t("orgs-members-add-placeholder") }}"
+                     class="border border-outline-variant rounded-lg px-3 py-2 bg-surface-container-low">
+            </label>
+            <label class="flex flex-col gap-1">
+              <span class="font-label-sm text-label-sm text-on-surface-variant">{{ chrome.t("orgs-field-role") }}</span>
+              <select name="role"
+                      class="border border-outline-variant rounded-lg px-3 py-2 bg-surface-container-low">
+                <option value="member">{{ chrome.t("orgs-members-role-member") }}</option>
+                <option value="owner">{{ chrome.t("orgs-members-role-owner") }}</option>
+              </select>
+            </label>
+            <button type="submit"
+                    class="bg-primary text-on-primary rounded-lg px-4 py-2 font-label-md text-label-md">
+              {{ chrome.t("orgs-members-add-action") }}
+            </button>
+          </form>
+          <p class="font-body-sm text-on-surface-variant mt-stack-sm">
+            {{ chrome.t("orgs-members-add-hint") }}
+            {% if kratos_backend %}{{ chrome.t("orgs-members-add-kratos-hint") }}{% endif %}
+          </p>
+        </div>
+        {% endif %}
+
         <div class="bg-surface-container-lowest border border-outline-variant rounded-xl p-stack-lg">
           <h2 class="font-headline-md text-headline-md text-on-surface mb-stack-md">{{ chrome.t("orgs-members-invite-heading") }}</h2>
           <form method="POST"

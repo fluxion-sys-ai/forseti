@@ -59,7 +59,7 @@ struct SettingsAccountDeleteConfirmTemplate {
 /// Danger-zone landing page; the privileged-session check is deferred to the
 /// confirm page.
 pub(crate) async fn settings_account(
-    _sess: crate::extractors::RequireSession,
+    _sess: crate::extractors::RequireSettingsSession,
     banner: crate::handoff::ReferrerBanner,
     themed: ThemedChrome,
 ) -> Response {
@@ -84,7 +84,7 @@ pub(crate) async fn settings_account_delete(
         &headers,
         &query,
         SettingsSection::Account,
-        &sess,
+        &sess.session,
         &locale,
     )
     .await
@@ -132,7 +132,7 @@ pub(crate) async fn settings_account_delete_submit(
         &headers,
         &query,
         SettingsSection::Account,
-        &sess,
+        &sess.session,
         &locale,
     )
     .await

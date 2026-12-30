@@ -16,7 +16,9 @@
 //! Rows are written `PENDING` *before* the destructive Kratos call. Once
 //! Kratos confirms the identity is gone, they flip to `CONFIRMED` and a
 //! background worker drains them with retry/backoff. Worker only ever
-//! touches `CONFIRMED` — `PENDING` rows are invisible to it.
+//! touches `CONFIRMED` — `PENDING` and `RESERVED` rows are invisible to it.
+//! New deletions use `RESERVED`; membership cleanup confirms those rows.
+//! The independent webhook reconciler only handles legacy `PENDING` rows.
 
 use chrono::{DateTime, Utc};
 use diesel::prelude::*;
@@ -33,6 +35,8 @@ use super::signing::{SetIssuers, SigningKey, extract_subject_from_jws, sign_set}
 /// source of truth — no `#[repr]` games across the diesel boundary.
 pub mod state {
     pub const PENDING: &str = "PENDING";
+    // Deliberately distinct: legacy reconcilers only inspect PENDING.
+    pub const RESERVED: &str = "RESERVED";
     pub const CONFIRMED: &str = "CONFIRMED";
     pub const ABORTED: &str = "ABORTED";
     pub const DEAD: &str = "DEAD";
@@ -79,7 +83,7 @@ pub struct OutboxRow {
 
 #[derive(Insertable)]
 #[diesel(table_name = webhook_outbox)]
-struct NewOutboxRow {
+pub(crate) struct NewOutboxRow {
     id: String,
     event_id: String,
     client_id: Option<String>,
@@ -95,7 +99,8 @@ struct NewOutboxRow {
 /// Write one PENDING outbox row per (client, target URL) for a single
 /// delete event. Returns the row ids so a caller can correlate them with
 /// log lines.
-pub async fn enqueue_pending(
+#[cfg(test)]
+pub(crate) async fn enqueue_pending(
     db: &DbPool,
     key: &SigningKey,
     issuers: SetIssuers<'_>,
@@ -104,9 +109,57 @@ pub async fn enqueue_pending(
     deleted_at: DateTime<Utc>,
     targets: &[WebhookTarget],
 ) -> anyhow::Result<Vec<String>> {
-    if targets.is_empty() {
+    let rows = prepare_set(
+        key,
+        issuers,
+        event_id,
+        user_id,
+        deleted_at,
+        targets,
+        state::PENDING,
+    )?;
+    if rows.is_empty() {
         return Ok(Vec::new());
     }
+    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    db_interact!(db, |conn| {
+        diesel::insert_into(webhook_outbox::table)
+            .values(&rows)
+            .execute(conn)
+    })?;
+    Ok(row_ids)
+}
+
+/// Sign before acquiring the database lock. The caller must persist these
+/// rows and their deletion reservation in the same transaction.
+pub(crate) fn prepare_reserved(
+    key: &SigningKey,
+    issuers: SetIssuers<'_>,
+    event_id: Uuid,
+    user_id: &str,
+    deleted_at: DateTime<Utc>,
+    targets: &[WebhookTarget],
+) -> anyhow::Result<Vec<NewOutboxRow>> {
+    prepare_set(
+        key,
+        issuers,
+        event_id,
+        user_id,
+        deleted_at,
+        targets,
+        state::RESERVED,
+    )
+}
+
+fn prepare_set(
+    key: &SigningKey,
+    issuers: SetIssuers<'_>,
+    event_id: Uuid,
+    user_id: &str,
+    deleted_at: DateTime<Utc>,
+    targets: &[WebhookTarget],
+    initial_state: &str,
+) -> anyhow::Result<Vec<NewOutboxRow>> {
     let now = crate::db::now_rfc3339();
     let mut rows = Vec::with_capacity(targets.len());
     for target in targets {
@@ -124,21 +177,14 @@ pub async fn enqueue_pending(
             client_id: Some(target.client_id.clone()),
             url: target.url.clone(),
             payload,
-            state: state::PENDING.to_string(),
+            state: initial_state.to_string(),
             attempts: 0,
             next_attempt_at: now.clone(),
             created_at: now.clone(),
             kind: kind::SET,
         });
     }
-    let row_ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
-    db_interact!(db, |conn| {
-        diesel::insert_into(webhook_outbox::table)
-            .values(&rows)
-            .execute(conn)?;
-        Ok::<_, diesel::result::Error>(())
-    })?;
-    Ok(row_ids)
+    Ok(rows)
 }
 
 /// Refuses when an undelivered row was signed under a `kid` that `key` does not publish: SETs are
@@ -147,7 +193,11 @@ pub async fn check_queued_kids(db: &DbPool, key: &SigningKey) -> anyhow::Result<
     let payloads: Vec<String> = db_interact!(db, |conn| {
         webhook_outbox::table
             .filter(webhook_outbox::kind.eq(kind::SET))
-            .filter(webhook_outbox::state.eq_any([state::PENDING, state::CONFIRMED]))
+            .filter(webhook_outbox::state.eq_any([
+                state::PENDING,
+                state::RESERVED,
+                state::CONFIRMED,
+            ]))
             .filter(webhook_outbox::delivered_at.is_null())
             .select(webhook_outbox::payload)
             .load::<String>(conn)
@@ -327,8 +377,7 @@ fn stuck_pending<'a>(cutoff: &'a str) -> _ {
 
 /// Crash recovery: if Forseti died between writing PENDING rows and
 /// flipping them (saga step 4 → step 6), reconcile against Kratos. If the
-/// identity is gone, flip to CONFIRMED; if it still exists, flip to
-/// ABORTED. Bounded to rows older than the 5-minute reconcile window so
+/// identity is gone, flip to CONFIRMED; otherwise flip to ABORTED. Only inspect rows older than 5 minutes so
 /// in-flight transactions aren't disturbed.
 pub(super) async fn reconcile_pending(db: &DbPool, identity: &IdentityImpl) -> anyhow::Result<()> {
     let cutoff = crate::db::rfc3339(Utc::now() - chrono::Duration::minutes(5));
@@ -382,7 +431,7 @@ pub(super) async fn reconcile_pending(db: &DbPool, identity: &IdentityImpl) -> a
             abort_event(db, event_uuid).await?;
             tracing::info!(
                 event_id,
-                "reconciled: identity still present, rows → ABORTED"
+                "reconciled: identity still present without a reservation, rows → ABORTED"
             );
         }
     }
@@ -557,6 +606,69 @@ mod tests {
             })?)
         };
         insert.await.expect("insert set row");
+    }
+
+    #[tokio::test]
+    async fn legacy_outbox_transitions_leave_reserved_notifications_alone() -> anyhow::Result<()> {
+        let db = crate::db::test_pool().await;
+        let event = Uuid::new_v4();
+        let event_id = event.to_string();
+        set_row(&db, state::RESERVED, &crate::db::now_rfc3339(), None).await;
+        db_interact!(db, |c| {
+            diesel::update(webhook_outbox::table.filter(webhook_outbox::event_id.eq("e")))
+                .set(webhook_outbox::event_id.eq(&event_id))
+                .execute(c)
+        })?;
+        crate::orgs::db::reserve_identity_deletion(&db, "account", event, false, false).await?;
+        assert_eq!(abort_event(&db, event).await?, 0);
+        assert_eq!(confirm_event(&db, event).await?, 0);
+        crate::orgs::db::remove_member_everywhere(&db, "account").await?;
+        assert_eq!(
+            db_interact!(db, |c| {
+                webhook_outbox::table
+                    .select(webhook_outbox::state)
+                    .first::<String>(c)
+            })?,
+            state::CONFIRMED
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_outbox_insert_failure_rolls_back_the_deletion_reservation() -> anyhow::Result<()> {
+        use crate::schema::org_identity_deletions as pending;
+        let db = crate::db::test_pool().await;
+        let event = Uuid::new_v4();
+        let notices = ["one", "two"].map(|client_id| WebhookTarget {
+            client_id: client_id.into(),
+            url: "https://rp.example.com/hook".into(),
+        });
+        let mut rows = prepare_reserved(
+            &SigningKey::ephemeral(),
+            SetIssuers {
+                set: "https://forseti.example.com",
+                subject: "https://forseti.example.com/hydra",
+            },
+            event,
+            "account",
+            Utc::now(),
+            &notices,
+        )?;
+        rows[1].id = rows[0].id.clone();
+        let error = crate::orgs::db::reserve_identity_deletion_with_notifications(
+            &db, "account", event, false, false, rows,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.is::<crate::orgs::db::DeletionOutboxInsert>());
+        let counts: (i64, i64) = db_interact!(db, |c| {
+            Ok::<_, diesel::result::Error>((
+                pending::table.count().get_result(c)?,
+                webhook_outbox::table.count().get_result(c)?,
+            ))
+        })?;
+        assert_eq!(counts, (0, 0));
+        Ok(())
     }
 
     #[tokio::test]

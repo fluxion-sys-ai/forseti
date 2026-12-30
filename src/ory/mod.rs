@@ -265,6 +265,8 @@ struct KratosClients {
     kratos_public: Endpoint,
     /// Server-only Kratos admin API.
     kratos_admin: Endpoint,
+    /// Exact identity reads and deletes must not accept results from redirects.
+    kratos_admin_identity: Endpoint,
 }
 
 #[cfg(feature = "identity-ory")]
@@ -287,6 +289,15 @@ impl KratosClients {
                 base: admin.trim_end_matches('/').to_string(),
                 http,
             },
+            kratos_admin_identity: Endpoint {
+                base: admin.trim_end_matches('/').to_string(),
+                http: reqwest::Client::builder()
+                    .connect_timeout(Duration::from_secs(3))
+                    .timeout(Duration::from_secs(10))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .build()
+                    .expect("reqwest client builds"),
+            },
         }
     }
 }
@@ -308,6 +319,9 @@ pub(crate) fn test_kratos_backend(public: &str, admin: &str) -> Arc<KratosBacken
     Arc::new(KratosBackend {
         clients: Arc::new(KratosClients::new(public, admin)),
         https: false,
+        password_min_length: crate::config::IdentityConfig::default().password_min_length,
+        breach_check: None,
+        session_assurance_policy: crate::config::SessionAssurancePolicy::Default,
     })
 }
 

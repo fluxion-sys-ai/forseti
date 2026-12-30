@@ -6,7 +6,7 @@
 use askama::Template;
 use axum::extract::{Query, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::FlowQuery;
 use crate::backend::identity::Session;
@@ -42,9 +42,17 @@ pub(crate) struct Settings2faTemplate {
     pub(crate) show_lookup_codes: bool,
     /// The native backend has no reveal, so shown codes can't be fetched again.
     pub(crate) lookup_codes_shown_once: bool,
+    /// True when recovery codes are supported by the server but deferred until
+    /// the user finishes enrolling a primary second factor (on the AAL1 escape
+    /// hatch when the flow carried `lookup_secret` nodes, or on `identity-native`
+    /// whenever `lookup_secret` is unavailable prior to TOTP/security-key enrolment).
+    pub(crate) lookup_deferred: bool,
     /// Empty when the operator hasn't enabled webauthn in `kratos.yml`.
     pub(crate) webauthn_nodes: Vec<InputView>,
     pub(crate) webauthn_enabled: bool,
+    /// True when passkeys or legacy passwordless WebAuthn keys exist on the
+    /// flow but are hidden on the AAL1 enrolment escape hatch.
+    pub(crate) webauthn_deferred: bool,
     /// Kratos-served `/.well-known/ory/webauthn.js` helper, rendered verbatim so
     /// it agrees with the running Kratos's flow wire format.
     pub(crate) webauthn_scripts: Vec<ScriptView>,
@@ -55,22 +63,50 @@ pub(crate) async fn settings_2fa(
     State(state): State<AppState>,
     Query(query): Query<FlowQuery>,
     headers: HeaderMap,
-    sess: crate::extractors::RequireSession,
+    sess: crate::extractors::RequireRawSession,
     csrf: crate::extractors::Csrf,
     banner: crate::handoff::ReferrerBanner,
     crate::page_chrome::ReqLocale(locale): crate::page_chrome::ReqLocale,
 ) -> Response {
+    let needs_step_up = sess
+        .session
+        .requires_second_factor_step_up(state.cfg.auth.session_assurance_policy);
+    let strong_factor = if needs_step_up {
+        // Fail closed BEFORE minting any Kratos/Native settings flow: allow the
+        // AAL1 escape hatch ONLY when the identity has neither a Passkey nor
+        // any AAL2 factor enrolled yet. Accounts with a Passkey enrolled must
+        // sign in with their Passkey rather than opening /settings/2fa from a
+        // password-only session.
+        let check =
+            crate::extractors::StrongFactorCheck::resolve(&state, &sess.session, &sess.identity_id)
+                .await;
+        if check.is_enrolled() {
+            return Redirect::to(&crate::auth::aal2_step_up_url("/settings/2fa")).into_response();
+        }
+        Some(check)
+    } else {
+        None
+    };
+
     match fetch_settings_subpage(
         &state,
         &headers,
         &query,
         SettingsSection::TwoFactor,
-        &sess,
+        &sess.session,
         &locale,
     )
     .await
     {
         Ok((session, flow)) => {
+            if let Some(ref check) = strong_factor
+                && check
+                    .blocks_step_up_enrolment(&state, &flow, &session, &sess.identity_id)
+                    .await
+            {
+                return Redirect::to(&crate::auth::aal2_step_up_url("/settings/2fa"))
+                    .into_response();
+            }
             let memberships = crate::orgs::memberships_or_empty(
                 crate::orgs::list_memberships(&state.db, &sess.identity_id).await,
             );
@@ -83,6 +119,7 @@ pub(crate) async fn settings_2fa(
                 &flow,
                 banner.0,
                 locale,
+                needs_step_up,
             )
         }
         Err(resp) => resp,
@@ -99,19 +136,32 @@ fn render_2fa(
     flow: &Flow,
     referrer_banner: Option<crate::handoff::ReferrerBannerView>,
     locale: crate::locale::LanguageIdentifier,
+    is_aal1_enrolment: bool,
 ) -> Response {
     let group = |name: &str| -> Vec<InputView> { flow.inputs(name).cloned().collect() };
     let mut hidden_defaults = flow.default_hidden();
     let mut totp_nodes = group("totp");
     let mut lookup_nodes = group("lookup_secret");
     let mut webauthn_nodes = group("webauthn");
-    let mut passkey_nodes = group("passkey");
+    let lookup_deferred = (is_aal1_enrolment && !lookup_nodes.is_empty())
+        || (cfg!(feature = "identity-native") && lookup_nodes.is_empty());
+    let had_passkey = flow.inputs("passkey").next().is_some();
+    let had_webauthn_remove = webauthn_nodes.iter().any(|n| n.name == "webauthn_remove");
     translate_inputs(&mut hidden_defaults, &locale);
     translate_inputs(&mut totp_nodes, &locale);
     translate_inputs(&mut lookup_nodes, &locale);
     translate_inputs(&mut webauthn_nodes, &locale);
-    translate_inputs(&mut passkey_nodes, &locale);
-    webauthn_nodes.extend(passkey_nodes);
+    if is_aal1_enrolment {
+        // In the password-only AAL1 enrolment escape hatch, never expose
+        // destructive remove actions for legacy passwordless WebAuthn keys or
+        // any lookup_secret controls (disable/regenerate/reveal/confirm).
+        webauthn_nodes.retain(|n| n.name != "webauthn_remove");
+        lookup_nodes.clear();
+    } else {
+        let mut passkey_nodes = group("passkey");
+        translate_inputs(&mut passkey_nodes, &locale);
+        webauthn_nodes.extend(passkey_nodes);
+    }
 
     // Promote the non-destructive CTA in each section (Verify / Generate / Add
     // key); unlink/disable/regenerate stay secondary.
@@ -124,12 +174,22 @@ fn render_2fa(
 
     let PageFlags {
         totp_enrolled,
-        lookup_enrolled,
-        show_lookup_codes,
-        needs_recovery_codes,
+        mut lookup_enrolled,
+        mut show_lookup_codes,
+        mut needs_recovery_codes,
     } = page_flags(flow);
-    let lookup_codes = flow.lookup_codes.clone();
+    let mut lookup_codes = flow.lookup_codes.clone();
+    if is_aal1_enrolment {
+        // Unfiltered flow nodes for legacy passwordless WebAuthn keys or
+        // all-spent lookup_secret rows must not drive enrolled badges or dead
+        // `#recovery-codes` warnings while on the AAL1 enrolment escape hatch.
+        lookup_enrolled = false;
+        show_lookup_codes = false;
+        needs_recovery_codes = false;
+        lookup_codes.clear();
+    }
     let webauthn_enabled = !webauthn_nodes.is_empty();
+    let webauthn_deferred = is_aal1_enrolment && (had_passkey || had_webauthn_remove);
     let webauthn_scripts = flow.webauthn_scripts();
 
     let mut msgs = flow.messages.clone();
@@ -158,8 +218,10 @@ fn render_2fa(
         needs_recovery_codes,
         show_lookup_codes,
         lookup_codes_shown_once: cfg!(feature = "identity-native"),
+        lookup_deferred,
         webauthn_nodes,
         webauthn_enabled,
+        webauthn_deferred,
         webauthn_scripts,
         referrer_banner,
     })
@@ -224,40 +286,4 @@ fn promote_primary(nodes: &mut [InputView], primary_names: &[&str]) {
 }
 
 #[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::page_flags;
-    use crate::flow_json::project;
-
-    fn remove_node(group: &str, name: &str) -> serde_json::Value {
-        json!({
-            "type": "input",
-            "group": group,
-            "attributes": { "name": name, "type": "submit", "value": "row" },
-            "messages": [],
-        })
-    }
-
-    fn needs_recovery_codes(nodes: &[serde_json::Value]) -> bool {
-        page_flags(&project(&json!({ "ui": { "nodes": nodes } }))).needs_recovery_codes
-    }
-
-    #[test]
-    fn a_security_key_without_lookup_codes_needs_recovery_codes() {
-        assert!(needs_recovery_codes(&[remove_node(
-            "webauthn",
-            "webauthn_remove"
-        )]));
-        assert!(!needs_recovery_codes(&[]));
-    }
-
-    #[test]
-    fn a_passkey_counts_as_a_second_factor_only_on_kratos() {
-        let passkey = [remove_node("passkey", "passkey_remove")];
-        assert_eq!(
-            needs_recovery_codes(&passkey),
-            cfg!(feature = "identity-ory")
-        );
-    }
-}
+mod tests;

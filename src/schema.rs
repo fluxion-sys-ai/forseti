@@ -82,6 +82,15 @@ diesel::table! {
         has_logo -> Integer,
         access_mode -> Text,
         domain_join_policy -> Text,
+        membership_cleanup_epoch -> BigInt,
+    }
+}
+
+diesel::table! {
+    org_identity_deletions (operation_id) {
+        operation_id -> Text,
+        identity_id -> Text,
+        next_check_at -> Text,
     }
 }
 
@@ -739,6 +748,8 @@ diesel::joinable!(organization_members -> organizations (org_id));
 diesel::joinable!(saml_connections -> organizations (org_id));
 diesel::joinable!(org_allowed_domains -> organizations (org_id));
 diesel::allow_tables_to_appear_in_same_query!(organizations, organization_members);
+diesel::allow_tables_to_appear_in_same_query!(organization_members, org_identity_deletions);
+diesel::allow_tables_to_appear_in_same_query!(webhook_outbox, org_identity_deletions);
 diesel::allow_tables_to_appear_in_same_query!(organizations, saml_connections);
 diesel::allow_tables_to_appear_in_same_query!(organizations, org_allowed_domains);
 diesel::joinable!(identity_credentials -> identities (identity_id));

@@ -80,6 +80,9 @@ async fn domain_join_post(
         OptionalSession::Ok { session, .. } => *session,
         _ => return Redirect::to("/").into_response(),
     };
+    if session.requires_second_factor_step_up(state.cfg.auth.session_assurance_policy) {
+        return Redirect::to(&crate::auth::aal2_step_up_url("/")).into_response();
+    }
     let (identity_id, email) = session.principal();
     let Some(proven) = resolve_prompt(&state.db, &session, &identity_id, &email).await else {
         return (StatusCode::NOT_FOUND, "not found").into_response();
@@ -286,5 +289,37 @@ mod tests {
         assert_eq!(resp.status, StatusCode::NOT_FOUND, "{}", resp.body);
         assert_eq!(orgs::org_role(h.db(), "ident-1", "acme-id").await, None);
         assert!(h.audit(action::ORG_MEMBER_ADDED).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn domain_join_post_enforces_session_assurance_policy() {
+        use crate::config::SessionAssurancePolicy;
+        use crate::orgs::test_harness::{Actor, OrgHarness};
+
+        let mut cfg = crate::config::AppConfig::test_fixture();
+        cfg.auth.session_assurance_policy = SessionAssurancePolicy::PasswordRequiresSecondFactor;
+        let h = OrgHarness::with_config(cfg).await;
+        auto_join_org(h.db(), "acme-id", "acme", "acme.com").await;
+
+        let mut pw = Actor::new("ident-pw", "u@acme.com");
+        pw.auth_method = Some("password".into());
+        let resp = h
+            .post_form("/orgs/domain-join", &pw, &[("org", "acme")])
+            .await;
+        assert_eq!(resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(resp.location(), Some("/login?aal=aal2&return_to=%2F"));
+        assert_eq!(orgs::org_role(h.db(), "ident-pw", "acme-id").await, None);
+
+        let mut pk = Actor::new("ident-pk", "u@acme.com");
+        pk.auth_method = Some("passkey".into());
+        let resp = h
+            .post_form("/orgs/domain-join", &pk, &[("org", "acme")])
+            .await;
+        assert_eq!(resp.status, StatusCode::SEE_OTHER);
+        assert_eq!(resp.location(), Some("/"));
+        assert_eq!(
+            orgs::org_role(h.db(), "ident-pk", "acme-id").await,
+            Some(Role::Member)
+        );
     }
 }
